@@ -1,0 +1,266 @@
+"""Multi-tenant shop runtime FastAPI application (port 8801)."""
+
+from __future__ import annotations
+
+import os
+from pathlib import Path
+from typing import Any
+
+from fastapi import FastAPI, Form, Header, HTTPException, Request, Response
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
+from pydantic import BaseModel
+
+from signboard.config import get_settings
+from signboard.models import ShopSpec
+from signboard.rules_gen import UnsafeRulesError, validate_rules_ast
+from signboard.runtime import notify, rules_worker
+from signboard.runtime.mcp_server import handle_mcp_request
+from signboard.runtime.pages import (
+    build_directory_agent_card,
+    build_shop_agent_card,
+    render_booking_page,
+    render_llms_txt,
+)
+from signboard.runtime.store import RuntimeStore, now_ist, parse_iso_ist
+
+
+class ShopBundle(BaseModel):
+    spec: ShopSpec
+    rules_source: str
+    wellknown_status: str | None = None
+    wellknown_id: str | None = None
+
+
+class BookingDecision(BaseModel):
+    decision: str
+
+
+def _base_url(request: Request) -> str:
+    configured = os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/")
+    if configured:
+        return configured
+    return str(request.base_url).rstrip("/")
+
+
+def _verify_token(token: str | None) -> None:
+    expected = os.environ.get("RUNTIME_TOKEN", get_settings().runtime_token)
+    if token != expected:
+        raise HTTPException(status_code=401, detail="Invalid or missing runtime token")
+
+
+def create_runtime_app(
+    db_path: Path | None = None,
+    shops_dir: Path | None = None,
+) -> FastAPI:
+    """Create a FastAPI shop runtime app backed by the given SQLite/shops paths."""
+    app = FastAPI(title="Signboard Shop Runtime", version="0.1.0")
+    store = RuntimeStore(db_path=db_path, shops_dir=shops_dir)
+    app.state.store = store
+
+    @app.get("/health")
+    def health() -> dict[str, str]:
+        return {"status": "ok"}
+
+    @app.get("/.well-known/agent-card.json")
+    def directory_agent_card(request: Request) -> JSONResponse:
+        shops = store.list_shops()
+        specs = [s["spec"] for s in shops]
+        return JSONResponse(build_directory_agent_card(specs, _base_url(request)))
+
+    @app.get("/s/{slug}", response_class=HTMLResponse)
+    def shop_page(slug: str, request: Request) -> HTMLResponse:
+        shop = store.get_shop(slug)
+        if not shop:
+            raise HTTPException(status_code=404, detail=f"Shop '{slug}' not found")
+        html_str = render_booking_page(
+            spec=shop["spec"],
+            base_url=_base_url(request),
+            wellknown_status=shop.get("wellknown_status"),
+        )
+        return HTMLResponse(html_str)
+
+    @app.post("/s/{slug}/book", response_class=HTMLResponse)
+    def shop_web_book(
+        slug: str,
+        request: Request,
+        service_choice: str = Form(...),
+        start: str = Form(...),
+        customer_name: str = Form(...),
+        note: str = Form(""),
+    ) -> HTMLResponse:
+        shop = store.get_shop(slug)
+        if not shop:
+            raise HTTPException(status_code=404, detail=f"Shop '{slug}' not found")
+        spec: ShopSpec = shop["spec"]
+        rules_path = shop["rules_path"]
+
+        if "::" in service_choice:
+            service_id, variant = service_choice.split("::", 1)
+        else:
+            service_id, variant = service_choice, None
+
+        svc = next((s for s in spec.services if s.id == service_id), None)
+        if svc is None:
+            return HTMLResponse(
+                render_booking_page(
+                    spec, _base_url(request), shop.get("wellknown_status"), "Unknown service selected."
+                ),
+                status_code=400,
+            )
+
+        try:
+            start_dt = parse_iso_ist(start)
+        except ValueError:
+            return HTMLResponse(
+                render_booking_page(
+                    spec, _base_url(request), shop.get("wellknown_status"), "Invalid date/time format."
+                ),
+                status_code=400,
+            )
+
+        if start_dt <= now_ist():
+            return HTMLResponse(
+                render_booking_page(
+                    spec, _base_url(request), shop.get("wellknown_status"), "Cannot book a time in the past."
+                ),
+                status_code=400,
+            )
+
+        open_res = rules_worker.is_open(rules_path, start_dt.isoformat(), svc.duration_min)
+        if not open_res.get("ok"):
+            return HTMLResponse(
+                render_booking_page(
+                    spec,
+                    _base_url(request),
+                    shop.get("wellknown_status"),
+                    open_res.get("reason") or "Shop is closed at that time.",
+                ),
+                status_code=400,
+            )
+
+        quote_res = rules_worker.quote(rules_path, svc.id, variant, start_dt.isoformat(), [])
+        if not quote_res.get("ok") or not quote_res.get("price_inr"):
+            return HTMLResponse(
+                render_booking_page(
+                    spec,
+                    _base_url(request),
+                    shop.get("wellknown_status"),
+                    quote_res.get("reason") or "Unable to quote price.",
+                ),
+                status_code=400,
+            )
+
+        cap = rules_worker.capacity(rules_path, start_dt.isoformat())
+        booking, _ = store.create_booking_with_hold(
+            shop_slug=slug,
+            service_id=svc.id,
+            variant=variant,
+            start_iso=start_dt.isoformat(),
+            duration_min=svc.duration_min,
+            capacity_chairs=cap,
+            customer_name=customer_name.strip() or "Guest",
+            customer_note=note[:2000],
+            channel="web",
+            agent_name=None,
+            quote_inr=int(quote_res["price_inr"]),
+        )
+        if booking is None:
+            feedback = "Sorry, all chairs are already held for that slot. Please pick another time."
+        else:
+            notify.notify_booking_requested(booking)
+            feedback = (
+                f"Booking request {booking.id} submitted (₹{booking.quote_inr}). "
+                "Pending owner approval."
+            )
+        return HTMLResponse(
+            render_booking_page(spec, _base_url(request), shop.get("wellknown_status"), feedback)
+        )
+
+    @app.get("/s/{slug}/llms.txt", response_class=PlainTextResponse)
+    def shop_llms_txt(slug: str, request: Request) -> PlainTextResponse:
+        shop = store.get_shop(slug)
+        if not shop:
+            raise HTTPException(status_code=404, detail=f"Shop '{slug}' not found")
+        return PlainTextResponse(render_llms_txt(shop["spec"], _base_url(request)))
+
+    @app.get("/s/{slug}/.well-known/agent-card.json")
+    def shop_agent_card(slug: str, request: Request) -> JSONResponse:
+        shop = store.get_shop(slug)
+        if not shop:
+            raise HTTPException(status_code=404, detail=f"Shop '{slug}' not found")
+        return JSONResponse(build_shop_agent_card(shop["spec"], _base_url(request)))
+
+    @app.get("/s/{slug}/mcp")
+    def mcp_get_not_allowed(slug: str) -> Response:
+        return Response(status_code=405, headers={"Allow": "POST"})
+
+    @app.post("/s/{slug}/mcp")
+    async def mcp_post(slug: str, request: Request) -> Response:
+        try:
+            payload = await request.json()
+        except Exception:
+            return JSONResponse(
+                {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {"code": -32700, "message": "Parse error"},
+                },
+                status_code=400,
+            )
+        status_code, body = handle_mcp_request(store, slug, payload)
+        if body is None:
+            return Response(status_code=status_code)
+        return JSONResponse(body, status_code=status_code)
+
+    @app.put("/internal/shops/{slug}")
+    def internal_upsert_shop(
+        slug: str,
+        bundle: ShopBundle,
+        x_runtime_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _verify_token(x_runtime_token)
+        if bundle.spec.slug != slug:
+            bundle = bundle.model_copy(
+                update={"spec": bundle.spec.model_copy(update={"slug": slug})}
+            )
+        violations = validate_rules_ast(bundle.rules_source)
+        if violations:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Unsafe rules rejected: {'; '.join(violations)}",
+            )
+        res = store.upsert_shop(
+            spec=bundle.spec,
+            rules_source=bundle.rules_source,
+            wellknown_status=bundle.wellknown_status,
+            wellknown_id=bundle.wellknown_id,
+        )
+        return {"ok": True, **res}
+
+    @app.post("/internal/bookings/{booking_id}/decision")
+    def internal_booking_decision(
+        booking_id: str,
+        body: BookingDecision,
+        x_runtime_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _verify_token(x_runtime_token)
+        if body.decision not in ("confirm", "decline"):
+            raise HTTPException(status_code=400, detail="decision must be 'confirm' or 'decline'")
+        booking = store.decide_booking(booking_id, body.decision)
+        if booking is None:
+            raise HTTPException(status_code=404, detail=f"Booking '{booking_id}' not found")
+        return {"ok": True, "booking": booking.model_dump()}
+
+    @app.get("/internal/bookings")
+    def internal_list_bookings(
+        shop_slug: str | None = None,
+        x_runtime_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _verify_token(x_runtime_token)
+        bookings = store.list_bookings(shop_slug=shop_slug)
+        return {"ok": True, "bookings": [b.model_dump() for b in bookings]}
+
+    return app
+
+
+app = create_runtime_app()

@@ -1,0 +1,175 @@
+"""Extract a structured ShopSpec from a rate-card photo and handle owner corrections."""
+
+from __future__ import annotations
+
+import re
+from pathlib import Path
+
+from signboard import llm
+from signboard.models import Hours, Service, ShopSpec, Variant, slugify
+
+EXTRACT_PROMPT = """You are reading a photo of a salon or small-shop rate card / price list.
+Extract every service, its variants (e.g. Gents / Ladies or Short / Long hair) if listed, prices in INR as integers, reasonable duration_min (default 30 if not shown, 45-60 for treatments/facials, 15-20 for beard/threading), opening hours in 24h HH:MM format, and closed_days as weekday integers (0=Monday, 1=Tuesday, ..., 6=Sunday).
+
+Rules:
+- Preserve exact shop name, area, city, and phone_display if visible.
+- Create URL-safe lowercase slug for shop slug (e.g. 'shree-salon' or 'shree-unisex-salon') and each service id.
+- If a service has multiple variants with different prices, set price_inr to null and put each variant in variants[{name, price_inr}].
+- If a service has a single price, set price_inr to that integer and variants to [].
+- Set confidence between 0.0 and 1.0 based on legibility (1.0 when crystal clear).
+- Set currency to 'INR' and spec_version to 1.
+"""
+
+_WEEKDAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
+
+
+def extract_shop_spec(image: bytes | str | Path, fast: bool = False) -> ShopSpec:
+    """Call Gemini vision with structured output to extract a ShopSpec from an image."""
+    spec = llm.json_call(
+        prompt=EXTRACT_PROMPT,
+        schema=ShopSpec,
+        image=image,
+        fast=fast,
+    )
+    # Normalize IDs and ensure slug is clean
+    normalized_services: list[Service] = []
+    seen_ids: set[str] = set()
+    for svc in spec.services:
+        base_id = slugify(svc.id or svc.name)
+        svc_id = base_id
+        counter = 2
+        while svc_id in seen_ids:
+            svc_id = f"{base_id}-{counter}"
+            counter += 1
+        seen_ids.add(svc_id)
+        normalized_services.append(svc.model_copy(update={"id": svc_id}))
+
+    return spec.model_copy(
+        update={
+            "slug": slugify(spec.slug or spec.name),
+            "services": normalized_services,
+            "currency": "INR",
+        }
+    )
+
+
+def _iter_line_items(spec: ShopSpec) -> list[tuple[int, Service, Variant | None]]:
+    """Flatten services and their variants into 1-based numbered items."""
+    items: list[tuple[int, Service, Variant | None]] = []
+    idx = 1
+    for svc in spec.services:
+        if svc.variants:
+            for var in svc.variants:
+                items.append((idx, svc, var))
+                idx += 1
+        else:
+            items.append((idx, svc, None))
+            idx += 1
+    return items
+
+
+def reading_message(spec: ShopSpec) -> str:
+    """Format the extracted ShopSpec into a concise WhatsApp readback message."""
+    closed = (
+        ", ".join(_WEEKDAY_NAMES[d] for d in spec.hours.closed_days if 0 <= d < 7)
+        or "None"
+    )
+    loc = ", ".join(part for part in [spec.area, spec.city] if part)
+    header = f"I read {spec.name}"
+    if loc:
+        header += f" ({loc})"
+    header += f" · {spec.hours.open}-{spec.hours.close} · Closed: {closed}:"
+
+    lines = [header]
+    for idx, svc, var in _iter_line_items(spec):
+        if var is not None:
+            lines.append(f"{idx}) {svc.name} ({var.name}) ₹{var.price_inr}")
+        else:
+            price_str = f"₹{svc.price_inr}" if svc.price_inr is not None else "₹?"
+            lines.append(f"{idx}) {svc.name} {price_str}")
+
+    lines.append("Reply 1 to approve, or e.g. 2=200 to fix.")
+    return "\n".join(lines)
+
+
+def apply_corrections(spec: ShopSpec, text: str) -> ShopSpec:
+    """Apply `n=price` corrections (e.g. '2=200, 5=450') to a ShopSpec."""
+    pairs = re.findall(r"(\d+)\s*=\s*(\d+)", text)
+    if not pairs:
+        return spec
+
+    updates = {int(idx): int(price) for idx, price in pairs}
+    items = _iter_line_items(spec)
+    idx_map = {idx: (svc.id, var.name if var else None) for idx, svc, var in items}
+
+    new_services: list[Service] = []
+    changed = False
+    for svc in spec.services:
+        if svc.variants:
+            new_variants: list[Variant] = []
+            for var in svc.variants:
+                matched_price = None
+                for idx, (sid, vname) in idx_map.items():
+                    if sid == svc.id and vname == var.name and idx in updates:
+                        matched_price = updates[idx]
+                        break
+                if matched_price is not None:
+                    new_variants.append(var.model_copy(update={"price_inr": matched_price}))
+                    changed = True
+                else:
+                    new_variants.append(var)
+            new_services.append(svc.model_copy(update={"variants": new_variants}))
+        else:
+            matched_price = None
+            for idx, (sid, vname) in idx_map.items():
+                if sid == svc.id and vname is None and idx in updates:
+                    matched_price = updates[idx]
+                    break
+            if matched_price is not None:
+                new_services.append(svc.model_copy(update={"price_inr": matched_price}))
+                changed = True
+            else:
+                new_services.append(svc)
+
+    if not changed:
+        return spec
+
+    return spec.model_copy(
+        update={
+            "services": new_services,
+            "spec_version": spec.spec_version + 1,
+        }
+    )
+
+
+def update_service_price(spec: ShopSpec, query: str, amount: int) -> tuple[ShopSpec, str | None]:
+    """Update a service or variant price by name/id substring match (for live `price <service> <amount>`)."""
+    q = query.strip().lower()
+    new_services: list[Service] = []
+    updated_label: str | None = None
+
+    for svc in spec.services:
+        if svc.variants:
+            new_variants: list[Variant] = []
+            for var in svc.variants:
+                combined = f"{svc.name} {var.name}".lower()
+                if updated_label is None and (q in combined or q == f"{svc.id} {var.name.lower()}"):
+                    new_variants.append(var.model_copy(update={"price_inr": amount}))
+                    updated_label = f"{svc.name} ({var.name})"
+                else:
+                    new_variants.append(var)
+            new_services.append(svc.model_copy(update={"variants": new_variants}))
+        else:
+            if updated_label is None and (q in svc.name.lower() or q == svc.id):
+                new_services.append(svc.model_copy(update={"price_inr": amount}))
+                updated_label = svc.name
+            else:
+                new_services.append(svc)
+
+    if updated_label is None:
+        return spec, None
+
+    return (
+        spec.model_copy(update={"services": new_services, "spec_version": spec.spec_version + 1}),
+        updated_label,
+    )

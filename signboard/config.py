@@ -1,0 +1,88 @@
+"""Configuration and path helpers for Signboard."""
+
+from __future__ import annotations
+
+import os
+from dataclasses import dataclass
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+PROJECT_ROOT = Path(__file__).resolve().parent.parent
+
+
+def _load_env() -> None:
+    env_path = PROJECT_ROOT / ".env"
+    if env_path.exists():
+        load_dotenv(env_path, override=False)
+
+
+_load_env()
+
+
+@dataclass(frozen=True)
+class Settings:
+    project_root: Path
+    data_dir: Path
+    cache_dir: Path
+    shops_dir: Path
+    db_path: Path
+    gemini_api_key: str
+    gemini_model: str
+    gemini_model_fast: str
+    hub_host: str
+    hub_port: int
+    hub_url: str
+    runtime_host: str
+    runtime_port: int
+    runtime_url: str
+    runtime_token: str
+    public_base_url: str
+
+    def shop_dir(self, slug: str) -> Path:
+        path = self.shops_dir / slug
+        path.mkdir(parents=True, exist_ok=True)
+        return path
+
+
+def get_settings() -> Settings:
+    """Build settings dynamically from environment variables and defaults."""
+    _load_env()
+    data_dir = Path(os.environ.get("SIGNBOARD_DATA_DIR", str(PROJECT_ROOT / "data")))
+    cache_dir = Path(os.environ.get("SIGNBOARD_CACHE_DIR", str(data_dir / "cache")))
+    shops_dir = Path(os.environ.get("SIGNBOARD_SHOPS_DIR", str(data_dir / "shops")))
+    db_path = Path(os.environ.get("SIGNBOARD_DB_PATH", str(data_dir / "signboard.db")))
+
+    data_dir.mkdir(parents=True, exist_ok=True)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    shops_dir.mkdir(parents=True, exist_ok=True)
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+
+    hub_host = os.environ.get("HUB_HOST", "127.0.0.1")
+    hub_port = int(os.environ.get("HUB_PORT", "8800"))
+    hub_url = os.environ.get("HUB_URL", f"http://{hub_host}:{hub_port}").rstrip("/")
+
+    runtime_host = os.environ.get("RUNTIME_HOST", "127.0.0.1")
+    runtime_port = int(os.environ.get("RUNTIME_PORT", "8801"))
+    runtime_url = os.environ.get(
+        "RUNTIME_URL", f"http://{runtime_host}:{runtime_port}"
+    ).rstrip("/")
+
+    return Settings(
+        project_root=PROJECT_ROOT,
+        data_dir=data_dir,
+        cache_dir=cache_dir,
+        shops_dir=shops_dir,
+        db_path=db_path,
+        gemini_api_key=os.environ.get("GEMINI_API_KEY", ""),
+        gemini_model=os.environ.get("GEMINI_MODEL", "gemini-3.5-flash"),
+        gemini_model_fast=os.environ.get("GEMINI_MODEL_FAST", "gemini-3.5-flash-lite"),
+        hub_host=hub_host,
+        hub_port=hub_port,
+        hub_url=hub_url,
+        runtime_host=runtime_host,
+        runtime_port=runtime_port,
+        runtime_url=runtime_url,
+        runtime_token=os.environ.get("RUNTIME_TOKEN", "signboard-dev-token"),
+        public_base_url=os.environ.get("PUBLIC_BASE_URL", runtime_url).rstrip("/"),
+    )
