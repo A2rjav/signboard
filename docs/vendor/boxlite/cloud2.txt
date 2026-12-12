@@ -1,0 +1,1381 @@
+Source: https://docs.boxlite.ai/cloud/box-lifecycle
+The three controls that decide when a Cloud box stops, whether it wakes again, and when it is deleted — and the idle rule that can end a job you thought was safe.
+A Cloud box does not run until you stop it. The platform stops it when it looks idle, wakes it when you reach for it, and can delete it once it has been stopped for a while. These three controls are the most consequential settings on a box.
+## Prerequisites
+* An API key from the console, exported as `BOXLITE_API_KEY`. See [API keys](/cloud/api-keys).
+* `pip install boxlite`, and the REST URL exported as `BOXLITE_REST_URL`. See [Quickstart](/cloud/quickstart).
+## Lifecycle on Cloud
+Three controls in the **New Box** dialog govern how long your box lives. They behave differently from a box you run yourself, and the first one can end a job you thought was safe.
+| Control | Choices | Default |
+| **Stop when idle** | `Never`, `5 min`, `15 min`, `30 min`, `1 hour`, `4 hours`, or a custom value | `15 min` |
+| **Wake on access** | A switch | On |
+| **Delete after stopping** | A delay, or `Never` to keep the box | `Never` |
+Set them in the console when you create a box there, or from code with three `BoxOptions` fields:
+| Field | Type | Meaning |
+| `auto_stop` | `int` (seconds) | Idle time before the box is stopped. `0` disables it |
+| `auto_delete` | `int` (seconds) | Time spent stopped before the box is deleted. `0` disables it |
+| `auto_resume` | `bool` | Whether an incoming operation resumes the box after an auto-stop |
+Two rules to know before you set them:
+* **`auto_delete` must be greater than `auto_stop`** when both are non-zero. Otherwise creation fails with `auto_delete must be greater than auto_stop`, because a box that deletes itself before it stops has no reachable state.
+* **The defaults come from the platform, not from the SDK.** Omit these fields and the SDK leaves them out of the request entirely, so the platform applies its own defaults: `auto_stop=900` (15 idle minutes), `auto_delete=0` (never), and `auto_resume=true`. A box created from code therefore behaves 
+The console's `15 min` corresponds to `auto_stop=900`, which is the same value a box created from code receives by default. To keep a box running through unattended work, you must pass `auto_stop` explicitly — see [Stop when idle](#stop-when-idle).
+The field names matter: `idle_timeout`, `stop_when_idle`, `wake_on_access`, `delete_after_stopping`, and `auto_pause` are not fields of `BoxOptions` and each fails construction with a no-such-field error.
+## Stop when idle
+Idleness is measured at the boundary of the box, not inside it. The console is explicit:
+> Idle means no SDK, terminal or preview traffic. Work running inside the box does not count — a long job can be stopped mid-run.
+That is the single most important sentence on this page. A 40-minute build that you kick off and then stop talking to looks idle from the outside, and the platform stops it at 15 minutes with the build half-finished.
+Two ways to keep a long job alive:
+* **Keep touching the box from your client.** Poll the job while it runs — read its progress file or check its process — so real SDK traffic keeps arriving.
+* **Raise the idle timeout, or disable it.** In the console, pick a longer value or `Never`; from code, pass a larger `auto_stop` or `auto_stop=0`. Disabling it is the right choice for a box whose whole purpose is unattended work — and the one that makes you responsible for tearing it down.
+> [!NOTE]
+> Pass this helper a box you already created and started, using the pattern in [Create, reuse, and remove a box from code](/cloud/box-from-code). Choose a poll interval comfortably shorter than the box's idle timeout.
+## Wake on access
+Resume is on by default — the console switch starts on, and `auto_resume` defaults to `true` over the API. With it enabled, a stopped box comes back on its own when you reach for it:
+SDK exec, file operations, and terminal attach can wake a stopped box. Requests to a registered HTTPS service URL can also start the box and reach its saved startup service. See the [Hermes Gateway walkthrough](/cloud/agent-in-box/hermes#optional-wake-on-a-request).
+Waking a stopped box starts new guest processes with the retained disk. It does not restore process memory; a service must have a saved startup command.
+This is what makes a named Cloud box feel durable: your script calls `exec` after a weekend, the box restarts with its disk intact, and your code carries on. Enable it for any box you intend to reuse. Leave it off when a stop should be final until you intervene.
+## Delete after stopping
+**Delete after stopping** defaults to `Never`, so a stopped box keeps its disk and stays addressable by name. Set a delay when you want the platform to reclaim throwaway boxes for you instead of remembering to call `remove` yourself.
+## Troubleshooting
+| Symptom | Cause | Fix |
+| A long job dies partway through, around the 15-minute mark | **Stop when idle** counts only SDK, terminal, and preview traffic. Work inside the box does not count, so the platform stopped the box mid-run | Poll the box from your client while the job runs, or raise or disable the idle timeout for t
+| `exec` against a stopped box fails instead of restarting it | Resume was switched off for that box. It is on by default in both the console and over the API, so this only happens if it was turned off at creation | Recreate the box with **Wake on access** left on, or `auto_resume=True` from code — 
+| `BoxOptions(idle_timeout=3600)` or `BoxOptions(auto_pause=True)` fails with a no-such-field error | Those are not the field names | Use `auto_stop`, `auto_delete`, and `auto_resume` — see [Lifecycle on Cloud](/cloud/box-lifecycle) |
+| Creation fails with `auto_delete must be greater than auto_stop` | `auto_delete` is non-zero but not larger than `auto_stop` | Raise `auto_delete` above `auto_stop`, or set `auto_delete=0` to disable deletion |
+| A box created from code stopped in the middle of unattended work | Omitting `auto_stop` does not disable it — the platform applies its `900` second default, and work inside the box does not count as activity | Pass `auto_stop=0` to disable auto-stop, or a value longer than the job. See [Stop when 
+| A box you expected to keep running was gone or stopped after 15 minutes | Same cause: `auto_stop` defaults to `900`, not to `0` | Set `auto_stop` explicitly for any box doing unattended work |
+| A box you expected to reuse is gone | Its **Delete after stopping** delay elapsed after an idle stop | Create the replacement with **Delete after stopping** set to `Never`, and put anything you must keep on a volume — see [Volumes on Cloud](/cloud/volumes) |
+## Next steps
+> Everything else about configuring a box on Cloud.
+=====
+Source: https://docs.boxlite.ai/cloud/checkpoints
+Prepare a workspace once, save a checkpoint, and create independent boxes from it with Python, TypeScript, or CLI.
+Set up your tools and project once. Save a **checkpoint**, then create independent boxes with the same files and configuration.
+A checkpoint captures a stopped box's disk and execution configuration. It does not preserve memory or running processes, and each restored box gets a new ID.
+## Create a checkpoint and restore two boxes
+Create a project file, save it in a checkpoint, and restore it in a new box. Then change one copy and create another: the second starts from your saved baseline.
+### Before you start
+Use a [Cloud API key](/cloud/api-keys) with permission to create and delete boxes. This walkthrough creates one source box, two workers, and one checkpoint.
+**CLI:** follow the steps below in the same terminal. **Python or TypeScript:** install your SDK below, then run the [complete example](#complete-sdk-examples). The SDK snippets in each step explain the corresponding part of that program.
+> [tab] CLI
+> Install the latest CLI and log in, pasting your Cloud API key at the prompt:
+> ```bash theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> curl -fsSL https://sh.boxlite.ai | sh
+> boxlite --context app auth login --url https://api.boxlite.ai --method api-key
+> ```
+> `app` names your saved context. Keep this Bash or Zsh terminal open for every step below.
+> [tab] Python
+> ```bash theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> python3 -m venv .venv
+> source .venv/bin/activate
+> python -m pip install --upgrade boxlite
+> ```
+> The complete example prompts for your Cloud API key.
+> [tab] TypeScript
+> Install the SDK and enter your Cloud API key on your workstation (Bash or Zsh):
+> ```bash theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> npm install @boxlite-ai/boxlite tsx
+> read -r -s BOXLITE_API_KEY
+> export BOXLITE_API_KEY
+> ```
+### 1. Prepare your workspace
+Create a box and write a project file containing `baseline`. In your own workflow, this is where you would install tools or prepare project files before saving them.
+> [tab] CLI
+> ```bash theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> SOURCE=$(boxlite --context app create --auto-stop 0 --auto-delete 0 python:alpine)
+> printf 'Source: %s\n' "$SOURCE"
+> boxlite --context app start "$SOURCE" >/dev/null
+> boxlite --context app exec "$SOURCE" -- sh -c "mkdir -p /workspace; printf 'baseline\n' > /workspace/project.txt; sync"
+> boxlite --context app exec "$SOURCE" -- cat /workspace/project.txt
+> ```
+> [tab] Python
+> ```python theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> source = await runtime.create(boxlite.BoxOptions(
+> image="python:alpine", auto_stop=0, auto_delete=0,
+> ))
+> print("Source:", source.id)
+> await source.start()
+> await run(source, "mkdir -p /workspace; printf 'baseline\n' > /workspace/project.txt; sync")
+> await run(source, "cat /workspace/project.txt")
+> ```
+> [tab] TypeScript
+> ```typescript theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> var source = await runtime.create({ image: 'python:alpine', autoStop: 0, autoDelete: 0 });
+> console.log('Source:', source.id);
+> await source.start();
+> await run(source, "mkdir -p /workspace; printf 'baseline\n' > /workspace/project.txt; sync");
+> await run(source, 'cat /workspace/project.txt');
+> ```
+The final line should be:
+Save the printed source ID. The example disables idle-stop and automatic deletion so the box stays available while you work. Clean up at the end; choose your production [lifecycle settings](/cloud/box-lifecycle) before capturing your own box.
+### 2. Save a checkpoint
+Stop the source before capture, then wait for the checkpoint to become `ready`. Keep the source stopped until capture finishes.
+> [tab] CLI
+> ```bash theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> boxlite --context app stop "$SOURCE"
+> boxlite --context app inspect "$SOURCE" --format '{{.State.Status}}'
+> ```
+> Continue only when the status is `stopped`. If needed, repeat the inspect command. Then capture the box:
+> ```bash theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> CHECKPOINT=$(boxlite --context app checkpoint create "$SOURCE")
+> printf 'Checkpoint: %s\n' "$CHECKPOINT"
+> boxlite --context app checkpoint get "$CHECKPOINT"
+> ```
+> Repeat `boxlite --context app checkpoint get "$CHECKPOINT"` until `state` is `ready`. If it is `failed`, read `error_reason` and stop here.
+> [tab] Python
+> ```python theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> await source.stop()
+> # Wait until the source status is stopped (see complete example).
+> checkpoint = await runtime.checkpoints.create(source.id)
+> # Wait until checkpoint.state is ready before creating a worker.
+> ```
+> [tab] TypeScript
+> ```typescript theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> await source.stop();
+> // Wait until the source status is stopped (see complete example).
+> const checkpoint = await runtime.checkpoints.create(source.id);
+> // Wait until checkpoint.state is ready before creating a worker.
+> ```
+**Do not proceed until the checkpoint is `ready`.** Save its printed ID: you can use it again from another session, even after deleting the source box.
+### 3. Restore and verify your files
+Create a new box using only the checkpoint. No image or configuration overrides are needed: the saved settings are inherited.
+> [tab] CLI
+> ```bash theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> WORKER1=$(boxlite --context app create --checkpoint "$CHECKPOINT")
+> printf 'Worker 1: %s\n' "$WORKER1"
+> boxlite --context app start "$WORKER1" >/dev/null
+> boxlite --context app exec "$WORKER1" -- cat /workspace/project.txt
+> ```
+> [tab] Python
+> ```python theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> worker1 = await runtime.create(boxlite.BoxOptions(checkpoint=checkpoint.id))
+> print("Worker 1:", worker1.id)
+> await worker1.start()
+> await run(worker1, "cat /workspace/project.txt")
+> ```
+> [tab] TypeScript
+> ```typescript theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> var worker1 = await runtime.create({ checkpoint: checkpoint.id });
+> console.log('Worker 1:', worker1.id);
+> await worker1.start();
+> await run(worker1, 'cat /workspace/project.txt');
+> ```
+The new box prints `baseline` even though you never wrote that file into it. Its worker ID is different from the source ID.
+### 4. Create an independent second copy
+Change the first worker's file to `branch-a`, then create a second worker from the same checkpoint. Read both files:
+> [tab] CLI
+> ```bash theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> boxlite --context app exec "$WORKER1" -- sh -c "printf 'branch-a\n' > /workspace/project.txt"
+> WORKER2=$(boxlite --context app create --checkpoint "$CHECKPOINT")
+> printf 'Worker 2: %s\n' "$WORKER2"
+> boxlite --context app start "$WORKER2" >/dev/null
+> boxlite --context app exec "$WORKER1" -- cat /workspace/project.txt
+> boxlite --context app exec "$WORKER2" -- cat /workspace/project.txt
+> ```
+> [tab] Python
+> ```python theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> await run(worker1, "printf 'branch-a\n' > /workspace/project.txt")
+> worker2 = await runtime.create(boxlite.BoxOptions(checkpoint=checkpoint.id))
+> print("Worker 2:", worker2.id)
+> await worker2.start()
+> await run(worker1, "cat /workspace/project.txt")
+> await run(worker2, "cat /workspace/project.txt")
+> ```
+> [tab] TypeScript
+> ```typescript theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> await run(worker1, "printf 'branch-a\n' > /workspace/project.txt");
+> var worker2 = await runtime.create({ checkpoint: checkpoint.id });
+> console.log('Worker 2:', worker2.id);
+> await worker2.start();
+> await run(worker1, 'cat /workspace/project.txt');
+> await run(worker2, 'cat /workspace/project.txt');
+> ```
+After the second worker ID, you should see:
+The first worker contains your change. The second starts from the saved baseline: editing a worker does not change the checkpoint or other workers.
+**Your checkpoint is still available.** Keep it to create more workers, or remove the demo resources when you are done.
+### 5. Clean up when you are done
+Keep the checkpoint if you want to create more workers. When finished, remove the demo resources yourself; none of the examples delete them automatically.
+For the CLI walkthrough, the IDs are still in your shell variables:
+For an SDK run, or after closing the terminal, use the printed IDs with the [cleanup commands](#clean-up). The workers remain running until you stop or remove them.
+## Complete SDK examples
+Run one of these programs after installing its dependencies above. It performs steps 1–4, prints each resource ID, and leaves the checkpoint and boxes available for you to explore. Run step 5 when you are done.
+If a run fails, keep the IDs already printed and inspect those resources before retrying.
+> [accordion] Python: complete runnable example
+> Save as `checkpoint_demo.py`:
+> ```python checkpoint_demo.py theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> import asyncio
+> from getpass import getpass
+> import boxlite
+> async def main():
+> runtime = boxlite.Boxlite.rest(boxlite.BoxliteRestOptions(
+> url="https://api.boxlite.ai",
+> credential=boxlite.ApiKeyCredential(getpass("BoxLite Cloud API key: ")),
+> ))
+> async def run(box, command):
+> execution = await box.exec("sh", args=["-c", command])
+> async def read(stream):
+> return "".join([chunk async for chunk in stream])
+> output, error = await asyncio.gather(
+> read(execution.stdout()), read(execution.stderr()))
+> result = await execution.wait()
+> if result.exit_code != 0:
+> raise RuntimeError(f"Command failed ({result.exit_code}): {error}")
+> print(output.strip())
+> try:
+> source = await runtime.create(boxlite.BoxOptions(
+> image="python:alpine", auto_stop=0, auto_delete=0,
+> ))
+> print("Source:", source.id)
+> await source.start()
+> await run(source, "mkdir -p /workspace; printf 'baseline\n' > /workspace/project.txt; sync")
+> await run(source, "cat /workspace/project.txt")
+> await source.stop()
+> for _ in range(60):
+> if (await runtime.get_info(source.id)).state.status == "stopped":
+> break
+> await asyncio.sleep(1)
+> else:
+> raise TimeoutError(f"Check source status: {source.id}")
+> checkpoint = await runtime.checkpoints.create(source.id)
+> print("Checkpoint:", checkpoint.id)
+> for _ in range(180):
+> checkpoint = await runtime.checkpoints.get(checkpoint.id)
+> if checkpoint.state == "ready":
+> break
+> if checkpoint.state in ("failed", "deleting"):
+> raise RuntimeError(f"{checkpoint.state}: {checkpoint.error_reason}")
+> await asyncio.sleep(1)
+> else:
+> raise TimeoutError(f"Check checkpoint status: {checkpoint.id}")
+> print(checkpoint.state)
+> worker1 = await runtime.create(boxlite.BoxOptions(checkpoint=checkpoint.id))
+> print("Worker 1:", worker1.id)
+> await worker1.start()
+> await run(worker1, "cat /workspace/project.txt")
+> await run(worker1, "printf 'branch-a\n' > /workspace/project.txt")
+> worker2 = await runtime.create(boxlite.BoxOptions(checkpoint=checkpoint.id))
+> print("Worker 2:", worker2.id)
+> await worker2.start()
+> await run(worker1, "cat /workspace/project.txt")
+> await run(worker2, "cat /workspace/project.txt")
+> print("Keep these IDs to reuse the checkpoint or clean up later.")
+> finally:
+> runtime.close()
+> asyncio.run(main())
+> ```
+> ```bash theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> python checkpoint_demo.py
+> ```
+> [accordion] TypeScript: complete runnable example
+> Save as `checkpoint_demo.ts`:
+> ```typescript checkpoint_demo.ts theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> async function main() {
+> const key = process.env.BOXLITE_API_KEY;
+> if (!key) throw new Error('Set BOXLITE_API_KEY on your workstation');
+> var { ApiKeyCredential, BoxliteRestOptions, JsBoxlite } = await import('@boxlite-ai/boxlite');
+> var runtime = JsBoxlite.rest(new BoxliteRestOptions({
+> url: 'https://api.boxlite.ai',
+> credential: new ApiKeyCredential(key),
+> }));
+> var sleep = () => new Promise(resolve => setTimeout(resolve, 1000));
+> async function run(box: Awaited<ReturnType<typeof runtime.create>>, command: string) {
+> const execution = await box.exec('sh', ['-c', command]);
+> const stdout = await execution.stdout();
+> const stderr = await execution.stderr();
+> async function read(stream: typeof stdout) {
+> let text = '';
+> for (let chunk = await stream.next(); chunk !== null; chunk = await stream.next()) text += chunk;
+> return text;
+> }
+> const [output, error] = await Promise.all([read(stdout), read(stderr)]);
+> const result = await execution.wait();
+> if (result.exitCode !== 0) throw new Error(`Command failed (${result.exitCode}): ${error}`);
+> console.log(output.trim());
+> }
+> try {
+> var source = await runtime.create({ image: 'python:alpine', autoStop: 0, autoDelete: 0 });
+> console.log('Source:', source.id);
+> await source.start();
+> await run(source, "mkdir -p /workspace; printf 'baseline\n' > /workspace/project.txt; sync");
+> await run(source, 'cat /workspace/project.txt');
+> await source.stop();
+> var stopped = false;
+> for (let attempt = 0; attempt < 60; attempt++) {
+> if ((await runtime.getInfo(source.id))?.state.status === 'stopped') { stopped = true; break; }
+> await sleep();
+> }
+> if (!stopped) throw new Error(`Check source status: ${source.id}`);
+> var checkpoint = await runtime.checkpoints.create(source.id);
+> console.log('Checkpoint:', checkpoint.id);
+> for (let attempt = 0; attempt < 180; attempt++) {
+> checkpoint = await runtime.checkpoints.get(checkpoint.id);
+> if (checkpoint.state === 'ready') break;
+> if (['failed', 'deleting'].includes(checkpoint.state)) {
+> throw new Error(`${checkpoint.state}: ${checkpoint.errorReason}`);
+> }
+> await sleep();
+> }
+> if (checkpoint.state !== 'ready') throw new Error(`Check checkpoint status: ${checkpoint.id}`);
+> console.log(checkpoint.state);
+> var worker1 = await runtime.create({ checkpoint: checkpoint.id });
+> console.log('Worker 1:', worker1.id);
+> await worker1.start();
+> await run(worker1, 'cat /workspace/project.txt');
+> await run(worker1, "printf 'branch-a\n' > /workspace/project.txt");
+> var worker2 = await runtime.create({ checkpoint: checkpoint.id });
+> console.log('Worker 2:', worker2.id);
+> await worker2.start();
+> await run(worker1, 'cat /workspace/project.txt');
+> await run(worker2, 'cat /workspace/project.txt');
+> console.log('Keep these IDs to reuse the checkpoint or clean up later.');
+> } finally {
+> runtime.close();
+> }
+> }
+> main().catch(error => { console.error(error); process.exitCode = 1; });
+> ```
+> ```bash theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> npx tsx checkpoint_demo.ts
+> ```
+## Capture your own box
+Finish writes and stop your application's work before stopping the box. Check that its status is `stopped`; checkpoint creation does not stop it for you. Keep it stopped and available until the checkpoint reaches `ready`.
+A source box **cannot have attached volumes or Secrets**. Save reusable tools and project files in a box without those attachments. Files already written into its root disk are included in the checkpoint, so remove credentials you do not want copied before capture.
+You can give a checkpoint a memorable name:
+> [tab] Python
+> ```python theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> checkpoint = await runtime.checkpoints.create(source.id, name="prepared-workspace")
+> ```
+> [tab] TypeScript
+> ```typescript theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> const checkpoint = await runtime.checkpoints.create(source.id, 'prepared-workspace');
+> ```
+> [tab] CLI
+> ```bash theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> boxlite --context app checkpoint create '<SOURCE_BOX_ID>' --name prepared-workspace
+> boxlite --context app checkpoint get prepared-workspace
+> ```
+Creation returns before capture finishes. Use the waiting loop from step 2, or query the checkpoint until it is `ready`:
+| State | What to do |
+| `creating` | Wait and query again; do not delete or restart the source. |
+| `ready` | Create boxes from the checkpoint; you can now change or delete the source. |
+| `failed` | Read `error_reason`, resolve the cause, and create a new checkpoint. |
+| `deleting` | Wait for deletion to finish; do not use it for new boxes. |
+Names accept letters, digits, `.`, `_`, and `-`, start with a letter or digit, and have at most 128 characters. Omitting a name generates one. Get, create-from-checkpoint, and delete accept an ID or name.
+## Reuse a checkpoint in another session
+Use its saved ID or name in `BoxOptions(checkpoint=...)`, `{ checkpoint: ... }`, or `boxlite create --checkpoint ...`. An optional new box name is the only creation override.
+Do not also pass an image, resource settings, empty lists, or lifecycle defaults: restored boxes inherit the saved configuration, and overrides are rejected.
+## What is preserved?
+| Preserved | Behavior after restoration |
+| Root disk | Files, installed packages, and project changes exist as they did at capture time. |
+| Execution configuration | Environment variables, entrypoint, command, user, and working directory are inherited. |
+| Resource and placement settings | CPU, memory, disk, region, and class are inherited; creation still needs quota and available capacity. |
+| Network and lifecycle configuration | Saved settings are inherited, including idle-stop and automatic deletion. |
+Memory, running processes, and open connections are not preserved. A restored box has a new identity. Reconnect clients to that new box, and launch your application through its saved startup command or a new execution.
+Checkpoint restoration creates a new box; it does not roll back or replace an existing box. For ongoing data shared across boxes, use [Volumes](/cloud/volumes). For restarting the same box, see [Box lifecycle](/cloud/box-lifecycle).
+## List and inspect checkpoints
+> [tab] Python
+> ```python theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> items = await runtime.checkpoints.list()
+> info = await runtime.checkpoints.get("prepared-workspace")
+> print(info.id, info.state, info.size_bytes, info.error_reason)
+> ```
+> [tab] TypeScript
+> ```typescript theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> const items = await runtime.checkpoints.list();
+> const info = await runtime.checkpoints.get('prepared-workspace');
+> console.log(info.id, info.state, info.sizeBytes, info.errorReason);
+> ```
+> [tab] CLI
+> ```bash theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> boxlite --context app checkpoint list
+> boxlite --context app checkpoint get prepared-workspace
+> ```
+SDK and CLI list operations fetch all pages. CLI lists also support `--format json`, `--format yaml`, or `--quiet` for IDs only. Do not combine `--quiet` with `--format`.
+## Clean up
+A ready checkpoint is independent of its source. Deleting the source does not delete the checkpoint; deleting the checkpoint does not delete boxes already restored from it.
+If you have closed the walkthrough session, replace the placeholders with the IDs it printed. Run these commands from a terminal logged into the `app` context:
+For checkpoint deletion, `force=True` (Python), `true` (TypeScript), or `--force` (CLI) only ignores a missing checkpoint. It does not bypass an active capture or restore operation.
+## Troubleshooting
+| Symptom | Next step |
+| Source must be idle and stopped | Stop it, wait for `stopped`, and let pending operations finish before capturing. |
+| Volumes or secrets are not supported | Use a source without those attachments. |
+| Saved settings must be inherited | Remove every creation option except `checkpoint` and the new box name. |
+| Waiting times out | Query the existing checkpoint by its printed ID; a client timeout does not establish that the server failed. |
+| Creating a worker times out | Inspect the box ID in the error, or look it up by the name you supplied, before creating another. |
+| Checkpoint is being created or used | Wait for the operation to finish. If restoration failed, remove the failed target box before retrying deletion. |
+| Checkpoint limit reached | List your checkpoints and delete unneeded ones. |
+For differences from local snapshots and portable archives, see [Cloud vs open source](/cloud/vs-opensource).
+=====
+Source: https://docs.boxlite.ai/cloud/index
+A full-stack cloud for agents, from code interpreter and CI jobs to long-running agents and hosted applications.
+**BoxLite Cloud is a full-stack cloud for agents, supporting both temporary and long-running workloads.** Run a code interpreter or CI job in a disposable box, or keep an agent and its applications running in the cloud.
+A **box** is an isolated Linux environment with its own filesystem, processes, and installed tools. Cloud manages the infrastructure around it: provisioning, lifecycle policies, storage, networking, credentials, and organization-level access and usage.
+Start with one box. Add the capabilities your application needs through the SDKs, CLI, or console.
+> Find the Cloud API explorer, authentication details, and HTTP examples for integrating BoxLite into your application.
+## Temporary jobs and long-running workloads
+Choose a box's lifetime to match the work. The same platform supports a task that finishes in seconds and an application that stays online.
+### Temporary workloads
+Run a task, collect its result, and remove its box. Code interpreters, CI jobs, and batch processing use this pattern.
+> Let a model generate code, execute it in a temporary Cloud box, return the result to the model, and clean up.
+> Run GitHub Actions jobs in temporary boxes that are reclaimed after the runner exits.
+### Long-running workloads
+Keep an environment available for ongoing work: host a web application, run a long agent task, or retain an agent's workspace across sessions.
+> Deploy your first application, expose a public HTTPS URL, and publish updates in the same workspace.
+> Give your personal agent a cloud workspace, send it tasks over HTTPS, and continue working across requests.
+Keep continuous workloads running with idle-stop disabled. For workloads that can pause between requests, idle-stop and wake-on-access are optional; see [Box lifecycle](/cloud/box-lifecycle).
+## From a task to an agent application
+Suppose you are building a coding agent. It needs a workspace to edit files and run tests, credentials to call a model, and a URL to share its result.
+On Cloud, you can give each session a box, configure access to the model through a Secret, and expose the generated application through a tunnel. Keep the box for the next turn, or remove it when the task ends.
+These capabilities are **primitives**: you compose them into your application's workflow, while Cloud manages their infrastructure.
+| Your application needs to… | Use |
+| Execute code, install tools, or run an agent process | [Boxes](/cloud/boxes) with your chosen [image](/cloud/images) and [resources](/cloud/box-sizes) |
+| Return to the same workspace across sessions | Keep the box and manage its [lifecycle](/cloud/box-lifecycle) |
+| Keep data independently of a box | Mount a managed [volume](/cloud/volumes) |
+| Start new workers from a prepared environment | Save and restore a [checkpoint](/cloud/checkpoints) |
+| Let people or applications reach a service | Open a [tunnel](/cloud/tunnels), then bind a [domain](/cloud/domains) for a fixed address |
+| Authenticate to external APIs without giving the guest a real key | Configure [Secrets](/cloud/secrets) and [network policy](/cloud/network-policy) |
+| Operate workloads as a team | Use [API keys](/cloud/api-keys), the console, and [usage and billing](/cloud/billing) |
+Feature availability and resource limits depend on your [plan](/cloud/plans). Each linked guide explains the setup and limits for that capability.
+For an agent that works across turns, reuse the same box so files and installed tools remain available. Stopping preserves its disk; deleting removes it. For a hosted application, configure its startup command and connect clients through a tunnel or domain.
+## Built on isolated compute
+Each box runs in a microVM with its own kernel and hardware-level isolation. This is the foundation for running agent-controlled code alongside other workloads.
+Cloud builds on the open-source BoxLite runtime and adds a managed platform around boxes and their connected resources. Your application decides what an agent does; Cloud supplies the compute and services it uses.
+See [Cloud vs open source](/cloud/vs-opensource) to choose between embedding the sandbox library and using the managed platform.
+## Continue building
+> Create, find, and reuse a workspace from your application.
+> Run an LLM request without putting the provider key inside the box.
+> Make an HTTP service inside a box reachable from outside.
+> Install tools once, save a checkpoint, and create independent boxes from it.
+> Run GitHub Actions jobs in temporary boxes with resources selected for each job.
+> Bind a domain to a service inside a box and keep the address when you change boxes.
+=====
+Source: https://docs.boxlite.ai/cloud/mcp
+Connect your coding agent to BoxLite Cloud to manage boxes, run commands, and transfer files over MCP.
+Connect your coding agent to BoxLite Cloud through the hosted Model Context Protocol (MCP) server. Your agent can create boxes, run code, and move files without installing the BoxLite CLI, SDK, or a plugin ZIP.
+## Connect your agent
+You need a [BoxLite Cloud API key](/cloud/api-keys) and an agent with an MCP client that supports **Streamable HTTP** and bearer authentication.
+### 1. Make your key available
+Store your API key in your agent's private secret store or in the environment of the process that starts it. For a terminal-launched agent:
+Start the agent from that shell. For a desktop or hosted agent, configure the secret in that application's environment; exporting it in another terminal does not make it available there.
+### 2. Add the hosted server
+Use your agent's remote MCP server settings:
+| Setting | Value |
+| Name | `boxlite` |
+| Transport | Streamable HTTP |
+| URL | `https://api.boxlite.ai/mcp` |
+| HTTP header | `Authorization: Bearer <YOUR_API_KEY>` |
+Have the client resolve the key from its secret store or environment when sending the header. Environment-variable syntax is client-specific: `${BOXLITE_API_KEY}` is not a substitution performed by the BoxLite server.
+> [!NOTE]
+> These are connection settings, not a universal configuration file. If your agent supports only local stdio MCP servers, it cannot use this remote configuration directly. It needs Streamable HTTP support or a separately configured transport bridge.
+### 3. Verify the connection
+Reconnect or restart the client, then ask:
+The client should discover `listBoxes` and call it with `{}`. A successful result contains a `boxes` array; an empty array is also a successful connection. Some agents prefix tool names, for example `mcp__boxlite__listBoxes`.
+A server appearing in your client's configuration does not prove it connected. Verify that tools were discovered and that the tool call succeeded. Check both protocol errors and the tool result's `isError` field.
+## Available tools
+BoxLite exposes focused tools for common box operations and discovery tools for the wider Cloud API. Read the live input schema before constructing arguments.
+| Tool | Operation |
+| `createBox` | Create an isolated Linux box from a container image or other supported source. |
+| `listBoxes` | List boxes in your organization; supports pagination and a status filter. |
+| `getBox` | Read a box's state, image, resources, and network settings. |
+| `startBox` | Start a stopped box. |
+| `stopBox` | Stop a box while keeping its disk. |
+| `removeBox` | Permanently delete a box and its disk. |
+| `startExecution` | Run a command, starting the box if needed. Wait for output or return an execution ID. |
+| `getExecution` | Read execution status and exit code. |
+| `uploadFiles` | Upload a base64-encoded tar archive into a box. |
+| `downloadFiles` | Download a path as a base64-encoded tar archive. |
+| `list_api_endpoints` | Find API operations by name, path, or summary. |
+| `get_api_endpoint_schema` | Read an operation's description and argument schema. |
+| `read_api_endpoint` | Invoke a read operation identified by its `operationId`. |
+| `write_api_endpoint` | Invoke a modifying operation identified by its `operationId`. |
+Tool discovery does not grant additional permissions. Calls use your credential's permissions, and an operation listed in the API catalog may be unavailable to your account.
+## Run your first command
+Once the read-only check succeeds, ask your agent to run a small task:
+The following examples are **tool arguments**, not client configuration or raw HTTP requests.
+1. Call `createBox`:
+2. Take the returned box ID and call `startExecution`:
+Check the tool result for errors before using its output. With `wait: true`, a completed command returns stdout, stderr, and an exit code. A nonzero exit code means the command failed even if the MCP call itself succeeded.
+3. Call `stopBox` with the same `box_id`. Stopping preserves the disk; use `removeBox` only when you intend to delete it. See [box lifecycle](/cloud/box-lifecycle) and [cost controls](/cloud/cost-controls).
+For a longer task, set `wait: false` on `startExecution` and pass its returned execution ID as `exec_id` to `getExecution`. That tool reports status and exit code; do not assume it returns command output. Save long-running task output to a file when you need to retrieve it later.
+Keep identifiers exactly as returned. For list pagination, pass `next_page_token` back as `pageToken` until no next token remains.
+## Discover more operations
+Use the API discovery tools for capabilities such as [volumes](/cloud/volumes), [images](/cloud/images), [checkpoints](/cloud/checkpoints), [SSH](/cloud/ssh), [network policy](/cloud/network-policy), and [domains](/cloud/domains).
+For example, discover volume operations:
+Pass that object to `list_api_endpoints`. Choose the returned operation, call `get_api_endpoint_schema` with its exact `operationId`, and construct arguments from that schema. Invoke the tool named by `invocationTool` in the discovery response.
+To inspect the server's enabled capabilities, first request the schema for `getConfig`, then call `read_api_endpoint`:
+Check capability flags before selecting a workflow. An API's presence in the catalog does not mean every related feature is enabled. See [Cloud capabilities](/cloud/vs-opensource) for the differences from a local runtime.
+## Build MCP support into a new agent
+If you are implementing the client yourself, use an MCP SDK with Streamable HTTP support:
+1. Resolve the API key in the host process and attach the bearer header to the transport's requests.
+2. Initialize the MCP connection through the SDK and discover tools with `tools/list`, following any pagination.
+3. Expose each tool's name, description, and `inputSchema` to your agent's tool system. Keep the original server name when dispatching calls, even if your UI adds a namespace.
+4. Send tool invocations through `tools/call`. Preserve content blocks and structured results, and surface protocol errors, tool errors, and command exit codes separately.
+5. Refresh discovery after reconnecting or receiving a tool-list change notification. Close the client when the agent shuts down.
+Start with `listBoxes` and the `getConfig` discovery sequence above as your acceptance checks. Neither needs a model inference to prove the transport and credential work.
+Keep the API key in the transport layer rather than including it in model prompts or tool arguments. Operations that accept `Idempotency-Key` can use a client-generated UUID for safe retries of the same request. After an uncertain write result, reuse that key with the same arguments; do not blindly 
+## Troubleshooting
+| Symptom | What to check |
+| HTTP `401` | Confirm the key is valid and the client sends the resolved `Authorization` header. Check the agent process's environment. |
+| HTTP `403` or a permission error in a tool result | Check the key's permissions and the operation's account requirements. Reconnecting does not grant access. |
+| No tools appear | Confirm the URL ends in `/mcp`, the transport is Streamable HTTP, and the client actually connected. |
+| Invalid arguments | Fetch the current tool or operation schema. Use exact field names and put the request body under `body` where specified. |
+| Execution times out | For long tasks, use `wait: false`, poll status, and keep output in a file. An interrupted client request is not proof the command never ran. |
+| File contents are unreadable | File tools transfer tar archives encoded as base64, not plain text or a local file path. Decode and extract the returned archive. |
+For credential creation, expiry, and rotation, see [API keys and authentication](/cloud/api-keys).
+=====
+Source: https://docs.boxlite.ai/cloud/network-policy
+Decide who may reach a Cloud box — keep it private, share one port through a signed link, or make it public — and set what the box itself is allowed to reach on the way out.
+Two questions decide a box's network posture: who is allowed to reach it, and what it is allowed to reach. The inbound half is the public flag and preview URLs; the outbound half is `NetworkSpec`. Dialing a box port from your own code is a different job, and [Network](/cloud/network) covers it.
+> [!NOTE]
+> The routes on this page live under `/api/box/...` — the **platform API**, which is a separate surface from the SDK REST API at `/v1/boxes/...` used everywhere else in these docs. The singular `box` and the missing version segment are intentional, not typos.
+## Prerequisites
+* An API key exported as `BOXLITE_API_KEY`, and the base URL as `BOXLITE_REST_URL`. See [API keys](/cloud/api-keys).
+* A running box with a service listening on a TCP port, bound to `0.0.0.0`.
+* Write access to boxes in your organization, for the public flag.
+## Inbound: who can reach a box
+A box is private or public, and any single port on it can be shared through a preview URL. Those are two independent decisions: the flag governs the box, the URL governs one port.
+### A new box is private
+Inbound access is **disabled unless you ask for it**. Create a box without saying
+anything about inbound and nothing outside it can reach its services — which is the
+posture you want for almost every box, and the reason you rarely need the public flag
+at all.
+Ask for the other posture at creation time with `inbound`:
+`mode` takes `"enabled"` or `"disabled"`, and `"disabled"` is what you get by omission.
+Writing it out explicitly sends the same request as leaving it off — it documents the
+intent for the next reader, nothing more.
+| What you create the box with | How Cloud records it |
+| no `network` field | private |
+| `NetworkSpec()` | private |
+| `inbound=InboundNetworkSpec(mode="disabled")` | private |
+| `inbound=InboundNetworkSpec(mode="enabled")` | **public** |
+| `NetworkSpec(mode="enabled")` — the flat form | private |
+> [!NOTE]
+> The SDK does not read this back: `BoxInfo.network` is `None` on Cloud, so you cannot
+> check a box's inbound posture from `await box.info()`. Read it from the box's row in
+> the console instead.
+> [!WARNING]
+> **This default changed in 0.10.5, and the old spelling for "public" no longer means
+> that.** `NetworkSpec` used to take a flat `mode` and `allow_net`; those now configure
+> **outbound only**. Code that said:
+> ```python theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> network=NetworkSpec(mode="enabled") # outbound — never makes the box public
+> ```
+> produced a public box before 0.10.5 and produces a **private** one now, so a tunnel
+> against it fails:
+> ```
+> Box ${boxId} is not public; set public: true before opening a tunnel
+> ```
+> Add the inbound half:
+> ```python theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> from boxlite import InboundNetworkSpec, NetworkSpec, OutboundNetworkSpec
+> network=NetworkSpec(
+> inbound=InboundNetworkSpec(mode="enabled"),
+> outbound=OutboundNetworkSpec(mode="enabled"),
+> )
+> ```
+`InboundNetworkSpec` carries an `allow_net` field for symmetry with the outbound side,
+but no layer enforces an inbound allowlist, so a non-empty value is refused before the
+request leaves your process:
+Inbound is governed by `mode` alone. To let one audience in rather than everyone, keep
+the box private and share a [signed URL](#share-a-port-temporarily-with-a-signed-url).
+You are not locked in: the public flag below flips an existing box either way, without
+recreating it or losing its filesystem.
+### Where to do each of these
+Most of this section is shown as HTTP because that is the only surface some of it
+has. Two of the four operations are also in the console, and those are the ones you
+will reach for by hand:
+| Operation | Console | SDK / CLI | HTTP |
+| Set inbound when you create a box | — | **Yes** — `inbound`, or `--inbound` | Yes |
+| Change inbound on an existing box | **Yes** — the box's **network** panel | No | Yes |
+| Get a preview URL for a port | **Yes** — **get url** on the same panel | No | Yes |
+| Issue an expiring signed URL | No | No | **Only here** |
+| Revoke a signed URL | No | No | **Only here** |
+The SDK's network handle exposes `tunnel(port)` and nothing else, and `boxlite
+network` has only `tunnel`, so neither can change inbound or mint a preview URL.
+Reach for HTTP when you are automating; reach for the console when you are not.
+### A preview URL and an SDK tunnel are different tools
+A preview URL is an HTTPS address for one port on one box, served by BoxLite's preview proxy. Anything that speaks HTTPS can fetch it — a browser, `curl`, a webhook sender, a reviewer on their phone — and none of them needs the BoxLite SDK.
+An SDK tunnel is the other shape. Your code asks the box for a tunnel and dials it with your API key, and the tunnel carries any TCP protocol rather than only HTTP.
+Reach for a **preview URL** when something outside your own code has to fetch an HTTP service in the box: a browser preview, a webhook receiver, a link you send someone. Reach for a **tunnel** when your program is the client, or when the protocol is not HTTP — SSH, a database wire protocol, a raw by
+### Make a box public or private
+> [tab] Console
+> Open the box, find the **network** panel, and use the **Inbound access** switch.
+> The panel states the current posture in the terms that matter:
+> | It reads | What it means |
+> | - | - |
+> | `inbound · disabled · your organization` | A preview URL sends an unknown visitor through sign-in, and serves only members of your organization |
+> | `inbound · enabled · anyone` | A preview URL serves anyone who holds it, with no sign-in |
+> Turning it on asks you to confirm — *"Open this box's preview URLs to anyone?"* —
+> because that is exactly what it does. **`outbound` on the same panel is read-only:**
+> nothing changes a box's egress after it is created.
+> [tab] HTTP
+> ```http theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> POST /api/box/{boxIdOrName}/public/{isPublic}
+> ```
+> Both values travel in the path. There is no request body, and a `200` returns the box.
+> | Path parameter | Type | Required | Description |
+> | - | - | - | - |
+> | `boxIdOrName` | string | Required | The box id, or the name you gave the box when you created it |
+> | `isPublic` | boolean | Required | `true` opens the box to unauthenticated access, `false` returns it to private |
+> The call needs write access to boxes in your organization, and it is recorded in your organization's audit trail.
+Be clear-eyed about what you just did. **A public box drops the credential requirement in front of it: anyone who has a URL to it can reach the service, from anywhere, with no API key and no token, and that holds until you set the flag back to `false`.** A URL is a string — it travels in chat messag
+If what you actually want is to let one person see one port for a short while, do not touch this flag at all — use a signed preview URL instead.
+### Get a preview URL for a port
+> [tab] Console
+> On the box's **network** panel, choose **get url** and type the port.
+> > [!NOTE]
+> >
+> > **That button is disabled while inbound is disabled.** The HTTP route is not — it
+> > returns a URL and a token for a private box too, which is what the token flow below
+> > is for. If **get url** is greyed out and you expected otherwise, the box is private,
+> > not broken.
+> [tab] HTTP
+> ```http theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> GET /api/box/{boxIdOrName}/ports/{port}/preview-url
+> ```
+> ```bash theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> BOXLITE_REST_URL="${BOXLITE_REST_URL:-https://api.boxlite.ai}"
+> curl -fsS \
+> "${BOXLITE_REST_URL}/box/review-app-142/ports/8080/preview-url" \
+> -H "Authorization: Bearer ${BOXLITE_API_KEY}" | jq
+> ```
+> A `200` returns:
+> | Field | Type | Description |
+> | - | - | - |
+> | `boxId` | string | The box the URL points at |
+> | `url` | string | The preview address, shaped `https://{port}-{encodedBoxId}.{proxyDomain}` |
+> | `token` | string | The access token for that URL |
+The port is part of the URL, so **a preview URL addresses one port, not the whole box.** A box running an app on `8080` and a metrics endpoint on `9090` has two preview URLs, and you fetch each one separately. Change the port your service listens on and the old URL no longer describes it.
+> [!WARNING]
+> **Holding the URL is not enough — a tunnel has to be open on that port.** The endpoint
+> hands you a URL for any port you name, including one nothing is listening on. The proxy
+> then checks, on every request, that the port has a live tunnel, and answers `404`
+> when it does not:
+> ```json theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> {"statusCode":404,"message":"not found: tunnel not found","code":"NOT_FOUND"}
+> ```
+> A `404` here is therefore about the *tunnel*, not about your path. Open one for each
+> port you intend to expose — `box.network.tunnel(<PORT>)` in the SDK — and a port
+> without one stays unreachable no matter how well-formed its URL looks.
+#### Present the token when the box is private
+A private box's preview URL is not open, so a request has to carry the `token` from the response above. The preview proxy accepts it three ways, and tries them in this order:
+| How | Form | Use it for |
+| `Authorization` header | `Authorization: Bearer <token>` | A programmatic client you control |
+| Dedicated header | `X-BoxLite-Preview-Token: <token>` | A client that already uses `Authorization` for something else |
+| Query parameter | `?BOXLITE_BOX_AUTH_KEY=<token>` | A browser, or any client that can only follow a URL |
+The query-parameter form is what makes a private preview URL openable in a browser: append it once, and the proxy strips the parameter before the request reaches your service, then sets a cookie so the following requests on that host carry the authorization for you. Because that form puts a credenti
+A request that carries no credential the proxy accepts is redirected to sign in, so a human reaching a private box in a browser can authenticate instead of being refused outright.
+### Share a port temporarily with a signed URL
+> [!NOTE]
+> Signed URLs are **HTTP-only**. There is no console control and no SDK or CLI method
+> for issuing or revoking one, so the calls below are the whole of it.
+This is the call to prefer when you want to hand someone a working link and keep the box private. The signature is what authorizes the request, so the recipient needs no API key and you never flip the public flag — the box stays closed to everyone who does not hold the link, and the link stops worki
+`expiresInSeconds` is an optional query parameter, and **the default is 60 seconds**. Sixty seconds is the right size for a link your own code generates and redirects to immediately; pass a larger value when a person has to open it, read it, and click around.
+A `200` returns:
+| Field | Type | Description |
+| `boxId` | string | The box the URL points at |
+| `port` | number | The port inside the box that the URL addresses |
+| `token` | string | Identifies this signed URL. Keep it — revoking the URL needs it |
+| `url` | string | The signed address, shaped `https://{port}-{token}.{proxyDomain}` |
+Generate a fresh signed URL per recipient and per sharing session rather than reusing one. Each is independently revocable, so one leaked link is one link you can kill.
+### Revoke a signed URL before it expires
+The `token` in the path is the `token` field from the signed-URL response — that is the reason to keep it rather than discarding everything but the `url`. A `200` returns no body.
+Revoke as soon as the review is over, the demo ends, or the link lands somewhere you did not intend. Waiting for an expiry you set generously is a choice to stay exposed.
+### Choose between the three
+| Approach | Who can reach the box | Suits |
+| Private box, SDK tunnel | Only code holding your API key | Your own program as the client, any TCP protocol, agent traffic that should never be addressable from outside |
+| Private box, signed preview URL | Anyone holding the link, until it expires or you revoke it | A preview for a reviewer, a teammate, or an end user; a link your app generates per session |
+| Public box | Anyone holding any URL to the box, until you set the flag back | A demo you are content to have indexed, crawled, and forwarded |
+The order matters: start private, escalate to a signed URL when a human needs to see something, and reserve the public flag for a box whose contents you would publish deliberately.
+## Outbound: what the box can reach
+Outbound is a per-box setting you make at creation, not a toggle you flip afterwards. Pass a `NetworkSpec` as the `network` field of `BoxOptions`, and the SDK sends that specification — the mode and the allowlist — to Cloud as part of the create call.
+There are exactly two modes, `enabled` and `disabled`, plus the `allow_net` allowlist that narrows egress to named hosts. The `NetworkSpec` parameter table, the useful mode and allowlist combinations, and the verification recipe live on [Network access](/manage-sandbox/network-access), which owns th
+One property of the allowlist decides whether you can debug it. **A host outside the allowlist is a DNS sinkhole, not a connection error: it resolves to `0.0.0.0`.** Your code therefore reports a failed connection to `0.0.0.0` rather than a refusal or a policy message, and a `nslookup` of a blocked 
+`mode="disabled"` is the other end of the range. The mode means a box with no network interface at all: DNS and every outbound connection fail, while commands and file operations work as normal. That is the mode to ask for when a box's only job is to run code you do not trust with a network. [Networ
+One more thing to know about a box you did not configure yourself. A box created without a `network` field inherits your organization's default, and that default can be limited egress rather than open egress — so a box that resolves fewer hosts than you expect may be following the organization defau
+## Troubleshooting
+| Symptom | Cause | Fix |
+| Fetching a preview URL returns unauthorized | The box is private, and the request carried no credential that the preview proxy accepts | Choose deliberately: issue a signed preview URL for the port, or set the box public with `POST /api/box/{boxIdOrName}/public/true` and accept that anyone with a 
+| A signed URL that worked a minute ago now fails | Its lifetime elapsed — the default is 60 seconds when you omit `expiresInSeconds` — or the token was revoked through the expire route | Request a new signed URL, passing an `expiresInSeconds` that matches how long a person actually needs |
+| A signed URL fails immediately after you issue it | The token was already revoked, or the URL was truncated in transit through a chat client or ticket field | Issue a fresh signed URL and paste the whole `url` value, including its token |
+| The preview URL loads but nothing answers, or the connection is refused | The service inside the box is bound to `127.0.0.1`, so traffic arriving on the box's network interface cannot reach it | Bind `0.0.0.0` — `python3 -m http.server 8080 --bind 0.0.0.0`, Flask `app.run(host="0.0.0.0")`, uvicorn
+| The first request to a stopped box hangs for about half a minute, then returns `503 {"message":"box is starting; retry shortly"}` with `Retry-After: 3` | **That request woke the box.** A preview request no longer fails against a stopped box — it starts it, waits, and tells you when to come back if
+| `502 {"message":"box unreachable","code":"BAD_GATEWAY"}` right after a box wakes | The box is running again, but the service inside it is not. A process you started with `exec` does not come back by itself — only the box's main command does | Start your service as the box's **main command** rather
+| `404 {"message":"not found: tunnel not found"}` from a preview URL | No tunnel is open on that port. Being handed a URL does not open one | Open a tunnel for the port — see [Get a preview URL for a port](#get-a-preview-url-for-a-port) |
+| The preview URL answers for one port and 404s for another | A preview URL addresses a single port. The second port needs its own | Fetch `GET /api/box/{boxIdOrName}/ports/{port}/preview-url` again with the other port number |
+| An outbound request in the box connects to `0.0.0.0` and fails there | The host is not on the box's `allow_net` list, and a blocked host is sinkholed rather than refused | Add the host to `allow_net` when the box legitimately needs it. Verify by reading the resolved address, not the exit code — se
+| `nslookup` of a blocked host exits `0`, so a script treats it as reachable | The lookup succeeded; it just answered `0.0.0.0` | Test the resolved address in your script, for example by checking whether the output contains `0.0.0.0` |
+| Opening a tunnel fails with `Box ${boxId} is not public; set public: true before opening a tunnel`, on code that used to work | Inbound has defaulted to `disabled` since 0.10.5, and the flat `NetworkSpec(mode=...)` configures outbound only | Create the box with `inbound=InboundNetworkSpec(mode="en
+| `InvalidArgumentError: ... inbound.allow_net is not supported yet` | An inbound allowlist was passed. Inbound is governed by `mode` alone | Drop `allow_net` from the `InboundNetworkSpec`. To admit one audience rather than everyone, keep the box private and issue a signed URL |
+| The public flag call returns forbidden | The key's holder lacks write access to boxes in your organization | Use a credential with write access to boxes, or ask whoever administers the organization to make the change |
+| A box resolves fewer hosts than you expect, and you passed no `network` field | The box inherited your organization's default for limited outbound egress | Pass an explicit `NetworkSpec` with the hosts the box needs, so the box's egress is stated in your code rather than inherited |
+## Next steps
+> Dial a port inside a box from your own code with an SDK tunnel, for HTTP, WebSocket, or any TCP protocol.
+> Images, sizes, and the lifecycle controls that decide whether a shared URL still has a box behind it.
+> The `NetworkSpec` parameter table and the egress allowlist in full.
+=====
+Source: https://docs.boxlite.ai/cloud/plans
+Compare Pay as you go, Starter, Team, and Custom: usage funding, Box limits, capabilities, and overdue data retention.
+Choose a plan for the resources and capabilities your workload needs. **Pay as you go** charges usage to your prepaid wallet. Starter and Team include a usage quota; your wallet funds usage beyond that quota.
+## The plans
+| | Pay as you go | Starter | Team |
+| Price | Pay for what you use | \$5 | \$100 |
+| Usage funding | Prepaid wallet | \$20 included quota, then wallet | \$400 included quota, then wallet |
+| Trial | — | 3 days with card verification | 3 days with card verification |
+| Max Boxes | 20 | 40 | 1,000 |
+| Max Box size (CPU · memory · disk) | 1C · 2G · 10G | 2C · 4G · 20G | 16C · 32G · 100G |
+| Max concurrency | 2 | 4 | 1,000 |
+**Custom:** discuss your workload and agree on pricing, limits, and capabilities with our team. [Book a call](https://boxlite.ai/contact).
+A dash means the plan design does not specify an entitlement. It does not mean unlimited. Prices and included quotas above do not specify a billing interval or quota renewal schedule; review the terms shown when subscribing.
+## Box limits
+These limits answer different questions:
+* **Max Boxes** is the total number of Boxes your account can hold, including Boxes that are not running.
+* **Max Box size** is the resource ceiling for one Box. CPU, memory, and disk are shown in that order.
+* **Max concurrency** is the maximum number running at the same time. On Starter and Team, Boxes and CI runners share this limit.
+For example, Starter can hold 40 Boxes, but only four Boxes or CI runners can run at once. Stopping a Box frees running capacity; deleting it frees a place in the total Box count.
+See [Choose a size](/cloud/box-sizes) for configuring resources and [What a box costs](/cloud/box-costs) for metered usage rates.
+## Compare capabilities
+Higher tiers include the product capabilities of lower tiers. The table shows the resulting entitlement for each plan, rather than asking you to combine separate lists.
+### Compute and CI
+| Capability | Pay as you go | Starter | Team |
+| URL for each Box | Included | Included | Included |
+| CI projects | — | Unlimited | Unlimited |
+| CI runners | — | Share Box concurrency limit | Share Box concurrency limit |
+| Higher disk read/write bandwidth | — | — | Included |
+| Higher network bandwidth | — | — | Included |
+| Nested virtualization | — | — | Included |
+| Docker in a Box | — | — | Included |
+| Docker Swarm | — | — | Included |
+### Domains, storage, and images
+| Capability | Pay as you go | Starter | Team |
+| Managed domains | — | 1 | 5 |
+| Custom domains | — | — | 10 |
+| Volumes | — | — | Included |
+| High-performance volumes | — | — | Improved POSIX compatibility |
+| Hosted custom images | — | — | 20 |
+| Image warm-up | — | — | Up to 100G |
+### Secrets, observability, and organization
+| Capability | Pay as you go | Starter | Team |
+| Hosted secrets / key management | 2 | 5 | Unlimited |
+| Box usage dashboard | Included | Included | Included |
+| Log retention | Included | Included | Included |
+| Real-time Box log export | — | — | Included |
+| Organization members | — | — | 20, with invitations |
+| API key usage limits | — | — | Coming soon |
+| Enterprise SSO | — | — | Coming soon |
+API key usage limits and Enterprise SSO are not available entitlements. No log retention duration is specified; the overdue data retention windows below describe a different policy.
+## Overdue data retention
+The retention window and its starting point differ by plan. These are not log retention durations or maximum Box runtimes.
+| Plan | Data retention window | Starts from |
+| Pay as you go | Up to 24 hours | When the account becomes overdue |
+| Starter | Up to 48 hours | The end of the subscription period |
+| Team | Up to 72 hours | The end of the subscription period |
+## Manage your plan
+Open **Billing → Plans** in the [console](https://app.boxlite.ai/dashboard/billing?tab=plans) to compare plans. Review the amount and applicable terms before confirming a subscription or a change.
+Pay as you go does not mean zero usable quota: the wallet balance you add funds resource usage. [Manage your wallet](/cloud/billing) to add funds, connect a payment method, or configure automatic reload.
+> Resource rates and how Box states affect usage charges.
+> Fund your wallet and inspect actual usage charges.
+=====
+Source: https://docs.boxlite.ai/cloud/secrets
+Make an LLM call from a Cloud box using Python, TypeScript, or CLI without putting the model key inside the box.
+Hosted secrets and key management are one plan capability. See [Secrets limits](/cloud/plans#secrets-observability-and-organization).
+Let code inside your box call an authenticated HTTPS API while keeping the credential out of its environment and configuration files. Supply the real value when you create the box; BoxLite's outbound proxy inserts it into selected request headers.
+Your application uses a placeholder such as `<BOXLITE_SECRET:model>`. You choose which destination hosts and headers receive the real value.
+## Make your first LLM call
+Run one inference request inside a box. Your workstation supplies the real model key to BoxLite; the code inside the box sends only `<BOXLITE_SECRET:model>` and receives the model's reply.
+You need an OpenAI API key with access to `gpt-4.1-mini` and a [BoxLite Cloud API key](/cloud/api-keys). Run the commands on your workstation. The examples create a disposable box, print the reply, and remove the box automatically.
+Using another OpenAI-compatible provider? Change `api.openai.com` in both the Secret host and request URL, and change the model ID. Use that provider's key. The real key still belongs only in the Secret configuration.
+> [tab] Python
+> ```bash theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> python3 -m venv .venv
+> source .venv/bin/activate
+> python -m pip install --upgrade boxlite
+> ```
+> Save as `llm_secret.py` and paste your **BoxLite Cloud API key**, then your **OpenAI API key**, at the prompts:
+> ```python llm_secret.py theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> import asyncio
+> import json
+> from getpass import getpass
+> import boxlite
+> async def main():
+> cloud_key = getpass("BoxLite Cloud API key: ")
+> runtime = boxlite.Boxlite.rest(boxlite.BoxliteRestOptions(
+> url="https://api.boxlite.ai",
+> credential=boxlite.ApiKeyCredential(cloud_key),
+> ))
+> token = getpass("OpenAI API key: ")
+> box = None
+> async def run(command, args):
+> execution = await box.exec(command, args=args)
+> output = "".join([part async for part in execution.stdout()])
+> result = await execution.wait()
+> if result.exit_code != 0:
+> raise RuntimeError(f"{command} failed with exit code {result.exit_code}")
+> return output
+> try:
+> box = await runtime.create(boxlite.BoxOptions(
+> image="python:alpine",
+> auto_stop=0,
+> auto_delete=0,
+> secrets=[boxlite.Secret(
+> name="model",
+> value=token,
+> hosts=["api.openai.com"],
+> headers={"Authorization": "Bearer {value}"},
+> )],
+> ))
+> print(f"Created box: {box.id}")
+> await box.start()
+> request = """
+> import json, ssl, urllib.request
+> payload = {
+> "model": "gpt-4.1-mini",
+> "messages": [{"role": "user", "content": "Say hello in one short sentence."}],
+> "max_tokens": 64,
+> }
+> request = urllib.request.Request(
+> "https://api.openai.com/v1/chat/completions",
+> data=json.dumps(payload).encode(),
+> headers={
+> "Content-Type": "application/json",
+> "Authorization": "Bearer <BOXLITE_SECRET:model>",
+> },
+> )
+> context = ssl.create_default_context(cafile="/etc/ssl/certs/ca-certificates.crt")
+> with urllib.request.urlopen(request, context=context, timeout=60) as response:
+> print(json.load(response)["choices"][0]["message"]["content"])
+> """
+> print((await run("python", ["-c", request])).strip())
+> finally:
+> try:
+> if box is not None:
+> await runtime.remove(box.id, force=True)
+> print("Removed the test box")
+> finally:
+> runtime.close()
+> asyncio.run(main())
+> ```
+> ```bash theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> python llm_secret.py
+> ```
+> [tab] TypeScript
+> ```bash theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> npm install @boxlite-ai/boxlite tsx
+> ```
+> Enter your Cloud API key, then your provider key, on your workstation (Bash or Zsh):
+> ```bash theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> read -r -s "BOXLITE_API_KEY"
+> export BOXLITE_API_KEY
+> read -r -s OPENAI_API_KEY
+> export OPENAI_API_KEY
+> ```
+> Save as `llm_secret.ts`:
+> ```typescript llm_secret.ts theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> import { ApiKeyCredential, BoxliteRestOptions, JsBoxlite } from '@boxlite-ai/boxlite';
+> async function main() {
+> const cloudKey = process.env.BOXLITE_API_KEY;
+> if (!cloudKey) throw new Error('Set BOXLITE_API_KEY on your workstation');
+> const runtime = JsBoxlite.rest(new BoxliteRestOptions({
+> url: 'https://api.boxlite.ai', credential: new ApiKeyCredential(cloudKey),
+> }));
+> const token = process.env.OPENAI_API_KEY;
+> if (!token) throw new Error('Set OPENAI_API_KEY on your workstation');
+> let box: Awaited<ReturnType<typeof runtime.create>> | undefined;
+> async function run(command: string, args: string[]) {
+> const execution = await box!.exec(command, args);
+> const stdout = await execution.stdout();
+> let output = '';
+> for (let chunk = await stdout.next(); chunk !== null; chunk = await stdout.next()) output += chunk;
+> const result = await execution.wait();
+> if (result.exitCode !== 0) throw new Error(`${command} failed: ${result.exitCode}`);
+> return output;
+> }
+> try {
+> box = await runtime.create({ image: 'python:alpine', autoStop: 0, autoDelete: 0,
+> secrets: [{name: 'model', value: token, hosts: ['api.openai.com'],
+> headers: { Authorization: 'Bearer {value}' }}],
+> });
+> console.log(`Created box: ${box.id}`);
+> await box.start();
+> const request = `
+> import json, ssl, urllib.request
+> payload = {
+> "model": "gpt-4.1-mini",
+> "messages": [{"role": "user", "content": "Say hello in one short sentence."}],
+> "max_tokens": 64,
+> }
+> request = urllib.request.Request(
+> "https://api.openai.com/v1/chat/completions",
+> data=json.dumps(payload).encode(),
+> headers={
+> "Content-Type": "application/json",
+> "Authorization": "Bearer <BOXLITE_SECRET:model>",
+> },
+> )
+> context = ssl.create_default_context(cafile="/etc/ssl/certs/ca-certificates.crt")
+> with urllib.request.urlopen(request, context=context, timeout=60) as response:
+> print(json.load(response)["choices"][0]["message"]["content"])
+> `;
+> console.log((await run("python", ["-c", request])).trim());
+> } finally {
+> try { if (box) { await runtime.remove(box.id, true); console.log('Removed the test box'); } }
+> finally { runtime.close(); }
+> }
+> }
+> main().catch(error => { console.error(error); process.exitCode = 1; });
+> ```
+> ```bash theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> npx tsx llm_secret.ts
+> ```
+> [tab] CLI + REST
+> The CLI has no Secret-creation flag. This shell workflow creates the box through the REST API, then uses `boxlite exec` to run inference. Do not put the real credential in `boxlite create -e`.
+> Install the latest CLI. You also need Bash, `curl`, and `jq` on your workstation:
+> ```bash theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> curl -fsSL https://sh.boxlite.ai | sh
+> ```
+> Save as `llm_secret.sh`:
+> ```bash llm_secret.sh theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> #!/usr/bin/env bash
+> set -euo pipefail
+> BASE='https://api.boxlite.ai'
+> if [[ -z "${BOXLITE_API_KEY:-}" ]]; then
+> read -r -s -p 'BoxLite Cloud API key: ' BOXLITE_API_KEY
+> printf '\n'
+> fi
+> export BOXLITE_API_KEY
+> WORK=$(mktemp -d)
+> BOX=''
+> api() {
+> local route=$1
+> shift
+> printf 'header = "Authorization: Bearer %s"\n' "$BOXLITE_API_KEY" |
+> curl -q --config - --fail --silent --show-error "$BASE/v1$route" "$@"
+> }
+> cleanup() {
+> if [[ -n "$BOX" ]]; then
+> if api "/boxes/$BOX?force=true" -X DELETE >/dev/null; then
+> printf 'Removed the test box\n'
+> else
+> printf 'Cleanup failed; remove box %s in the console\n' "$BOX" >&2
+> fi
+> fi
+> rm -rf "$WORK"
+> }
+> trap cleanup EXIT
+> read -r -s -p 'OpenAI API key: ' OPENAI_API_KEY
+> printf '\n'
+> export OPENAI_API_KEY
+> jq -n '{image:"python:alpine",auto_stop:0,auto_delete:0,
+> secrets:[{name:"model",value:env.OPENAI_API_KEY,hosts:["api.openai.com"],
+> headers:{Authorization:"Bearer {value}"}}]}' > "$WORK/create.json"
+> unset OPENAI_API_KEY
+> BOX=$(api /boxes -H 'Content-Type: application/json' \
+> --data-binary @"$WORK/create.json" | jq -er '.box_id')
+> printf 'Created box: %s\n' "$BOX"
+> boxcli() { boxlite --home "$WORK/home" --url "$BASE" --path-prefix '' "$@"; }
+> boxcli start "$BOX" >/dev/null
+> REQUEST=$(cat <<'PY'
+> import json, ssl, urllib.request
+> payload = {
+> "model": "gpt-4.1-mini",
+> "messages": [{"role": "user", "content": "Say hello in one short sentence."}],
+> "max_tokens": 64,
+> }
+> request = urllib.request.Request(
+> "https://api.openai.com/v1/chat/completions",
+> data=json.dumps(payload).encode(),
+> headers={
+> "Content-Type": "application/json",
+> "Authorization": "Bearer <BOXLITE_SECRET:model>",
+> },
+> )
+> context = ssl.create_default_context(cafile="/etc/ssl/certs/ca-certificates.crt")
+> with urllib.request.urlopen(request, context=context, timeout=60) as response:
+> print(json.load(response)["choices"][0]["message"]["content"])
+> PY
+> )
+> boxcli exec "$BOX" -- python -c "$REQUEST"
+> ```
+> ```bash theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> bash llm_secret.sh
+> ```
+Expected output (the model's wording can vary):
+A successful authenticated model response demonstrates that the proxy injected a usable credential. The model key is supplied only to `Secret.value`; it is not passed to the guest command or guest environment.
+## How it works
+A Secret is configured on a box through `BoxOptions.secrets`. This guide does not require a separate secret-store setup or a public tunnel.
+> [!NOTE]
+> A Secret controls where a credential is injected. It does not restrict all outbound traffic. Use [network policy](/cloud/network-policy#outbound-what-the-box-can-reach) if you also need to limit which destinations the box can reach.
+## Connect your own API
+Once the demo works, configure your production box with the API's real hostname, credential, and authentication header. Read the real credential on your workstation or trusted backend:
+> [tab] Python
+> ```python theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> from getpass import getpass
+> import boxlite
+> provider_secret = boxlite.Secret(
+> name="model",
+> value=getpass("Provider API key: "),
+> hosts=["api.your-provider.com"],
+> headers={"Authorization": "Bearer {value}"},
+> )
+> # Pass secrets=[provider_secret] to BoxOptions when creating the box.
+> ```
+> [tab] TypeScript
+> ```typescript theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> // This runs on the trusted workstation or backend, outside the box.
+> const providerKey = process.env.PROVIDER_API_KEY;
+> if (!providerKey) throw new Error("Set PROVIDER_API_KEY on the host");
+> const providerSecret = {
+> name: "model",
+> value: providerKey,
+> hosts: ["api.your-provider.com"],
+> headers: { Authorization: "Bearer {value}" },
+> };
+> // Pass secrets: [providerSecret] in runtime.create(...).
+> ```
+> [tab] CLI + REST
+> The `POST /v1/boxes` request accepts the same configuration in JSON:
+> ```json theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> {
+> "secrets": [{
+> "name": "model",
+> "value": "<YOUR_PROVIDER_KEY>",
+> "hosts": ["api.your-provider.com"],
+> "headers": {"Authorization": "Bearer {value}"}
+> }]
+> }
+> ```
+> Merge this field into the create request. Supply the real value from your trusted host's secret store; avoid placing it in shell history or committing it to a JSON file. The shell example keeps its request body in a restricted temporary directory and deletes it during cleanup.
+Replace `api.your-provider.com` with the hostname from your API URL, without `https://` or a path. Pass `secrets=[provider_secret]` in the `BoxOptions` used to create your box.
+Inside the box, configure your HTTP client or agent with the placeholder **`<BOXLITE_SECRET:model>`**, not the real key. For example, the request should contain:
+If your agent requires an environment variable such as `OPENAI_API_KEY`, set that variable to the placeholder through the box environment configuration:
+Python uses `env=[("OPENAI_API_KEY", "<BOXLITE_SECRET:model>")]`; TypeScript uses `env: [{ key: "OPENAI_API_KEY", value: "<BOXLITE_SECRET:model>" }]`; the REST create body uses `"env": {"OPENAI_API_KEY": "<BOXLITE_SECRET:model>"}`. Keep the Secret configuration alongside it.
+Configure the agent's API base URL separately. It must use the hostname you listed in `hosts`.
+Validate with a read-only endpoint on the real provider that requires authentication. Check for its expected successful response; do not print authorization headers or full debug request logs.
+### Choose the authentication header
+Use the header required by your API:
+| API authentication | Secret `headers` | Header sent from inside the box |
+| Bearer token | `{"Authorization": "Bearer {value}"}` | `Authorization: Bearer <BOXLITE_SECRET:model>` |
+| API-key header | `{"X-Api-Key": "{value}"}` | `X-Api-Key: <BOXLITE_SECRET:model>` |
+`{value}` is the proxy's template variable. `<BOXLITE_SECRET:model>` is the dummy value used by your application. They have different roles; keep the real credential only in `Secret.value`.
+**The request must already contain the configured header.** BoxLite replaces its value when the host matches, even if the original value is empty or differs from the placeholder. It does not add a missing header. Other headers remain unchanged.
+This is header injection, not a general search-and-replace operation over URLs, query strings, or request bodies. It is intended for authenticated HTTPS APIs, not credentials needed by a process locally.
+## Restart, replace, or retire a credential
+A box retains its Secret configuration across a stop/start. You do not need to pass the key again each time you resume it.
+To adopt a new credential using the workflow in this guide, create a replacement box with the updated Secret, verify authentication, then move work to it. Changing a local Python variable does not update a box that already exists.
+Remove a box when you no longer need it. Deleting the box does not revoke the credential at its provider; revoke the provider key separately when retiring it.
+For agents with a public service, you can [move a fixed domain to the replacement box](/cloud/managed-domains#manage-the-service).
+## Security boundaries
+* Keep real keys out of `BoxOptions.env`, images, uploaded files, agent prompts, and commands executed inside the box.
+* Use the narrowest destination hosts and provider permissions your application needs. Code in the box can use the credential's authority at those hosts.
+* A trusted destination receives the real credential. If it reflects the value in its response, code in the box can read that response.
+* Keep TLS verification enabled. With a custom image or HTTP library, ensure it trusts the box's proxy CA through the system CA bundle.
+## Optional: verify injection with a fake token
+Use this diagnostic when you want to check the mechanism without a provider account. It verifies both the guest environment and the header received by the upstream.
+> [!WARNING]
+> Use only the generated fake token with this echo service. Its response returns the token to the box. Never substitute a real credential here; do not assume upstream responses are scrubbed.
+> [accordion] Run the fake-token diagnostic
+> > [tab] Python
+> >
+> > ```bash theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> > python3 -m venv .venv
+> > source .venv/bin/activate
+> > python -m pip install --upgrade boxlite
+> > ```
+> >
+> > Save as `secret_demo.py` and paste your **BoxLite Cloud API key** when prompted:
+> >
+> > ```python secret_demo.py theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> > import asyncio
+> > import json
+> > import secrets
+> > from getpass import getpass
+> >
+> > import boxlite
+> >
+> >
+> > async def main():
+> > cloud_key = getpass("BoxLite Cloud API key: ")
+> > runtime = boxlite.Boxlite.rest(boxlite.BoxliteRestOptions(
+> > url="https://api.boxlite.ai",
+> > credential=boxlite.ApiKeyCredential(cloud_key),
+> > ))
+> > token = "demo-not-a-real-key-" + secrets.token_hex(16)
+> > box = None
+> >
+> > async def run(command, args):
+> > execution = await box.exec(command, args=args)
+> > output = "".join([part async for part in execution.stdout()])
+> > result = await execution.wait()
+> > if result.exit_code != 0:
+> > raise RuntimeError(f"{command} failed with exit code {result.exit_code}")
+> > return output
+> >
+> > try:
+> > box = await runtime.create(boxlite.BoxOptions(
+> > image="python:alpine",
+> > auto_stop=0,
+> > auto_delete=0,
+> > secrets=[boxlite.Secret(
+> > name="demo",
+> > value=token,
+> > hosts=["httpbingo.org"],
+> > headers={"Authorization": "Bearer {value}"},
+> > )],
+> > ))
+> > print(f"Created box: {box.id}")
+> > await box.start()
+> > environment = await run("env", [])
+> > if not environment.strip() or token in environment:
+> > raise RuntimeError("Guest environment check failed")
+> > print("PASS: the test value is absent from the guest environment")
+> >
+> > request = """
+> > import json, ssl, urllib.request
+> > request = urllib.request.Request(
+> > "https://httpbingo.org/headers",
+> > headers={"Authorization": "Bearer <BOXLITE_SECRET:demo>"},
+> > )
+> > context = ssl.create_default_context(cafile="/etc/ssl/certs/ca-certificates.crt")
+> > with urllib.request.urlopen(request, context=context, timeout=30) as response:
+> > print(response.read().decode())
+> > """
+> > echoed = json.loads(await run("python", ["-c", request]))
+> > headers = {key.lower(): value for key, value in echoed["headers"].items()}
+> > authorization = headers.get("authorization")
+> > if isinstance(authorization, list):
+> > authorization = authorization[0]
+> > if authorization != "Bearer " + token:
+> > raise RuntimeError("Upstream did not receive the injected test value")
+> > print("PASS: the upstream received the injected Authorization header")
+> > finally:
+> > try:
+> > if box is not None:
+> > await runtime.remove(box.id, force=True)
+> > print("Removed the test box")
+> > finally:
+> > runtime.close()
+> >
+> >
+> > asyncio.run(main())
+> >
+> > ```
+> >
+> > ```bash theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> > python secret_demo.py
+> > ```
+> > [tab] TypeScript
+> >
+> > ```bash theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> > npm install @boxlite-ai/boxlite tsx
+> > ```
+> >
+> > Read your Cloud API key on your workstation (Bash or Zsh), then run the example:
+> >
+> > ```bash theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> > read -r -s "BOXLITE_API_KEY"
+> > export BOXLITE_API_KEY
+> > ```
+> >
+> > Save as `secret_demo.ts`:
+> >
+> > ```typescript secret_demo.ts theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> > import { randomBytes } from 'node:crypto';
+> > import { ApiKeyCredential, BoxliteRestOptions, JsBoxlite } from '@boxlite-ai/boxlite';
+> >
+> > async function main() {
+> > const cloudKey = process.env.BOXLITE_API_KEY;
+> > if (!cloudKey) throw new Error('Set BOXLITE_API_KEY on your workstation');
+> > const runtime = JsBoxlite.rest(new BoxliteRestOptions({
+> > url: 'https://api.boxlite.ai', credential: new ApiKeyCredential(cloudKey),
+> > }));
+> > const token = 'demo-not-a-real-key-' + randomBytes(16).toString('hex');
+> > let box: Awaited<ReturnType<typeof runtime.create>> | undefined;
+> > async function run(command: string, args: string[]) {
+> > const execution = await box!.exec(command, args);
+> > const stdout = await execution.stdout();
+> > let output = '';
+> > for (let chunk = await stdout.next(); chunk !== null; chunk = await stdout.next()) output += chunk;
+> > const result = await execution.wait();
+> > if (result.exitCode !== 0) throw new Error(`${command} failed: ${result.exitCode}`);
+> > return output;
+> > }
+> > try {
+> > box = await runtime.create({ image: 'python:alpine', autoStop: 0, autoDelete: 0,
+> > secrets: [{name: 'demo', value: token, hosts: ['httpbingo.org'],
+> > headers: { Authorization: 'Bearer {value}' }}],
+> > });
+> > console.log(`Created box: ${box.id}`);
+> > await box.start();
+> > const environment = await run('env', []);
+> > if (!environment.trim() || environment.includes(token)) throw new Error('Guest environment check failed');
+> > console.log('PASS: the test value is absent from the guest environment');
+> > const request = `
+> > import ssl, urllib.request
+> > req = urllib.request.Request("https://httpbingo.org/headers",
+> > headers={"Authorization": "Bearer <BOXLITE_SECRET:demo>"})
+> > ctx = ssl.create_default_context(cafile="/etc/ssl/certs/ca-certificates.crt")
+> > with urllib.request.urlopen(req, context=ctx, timeout=30) as response:
+> > print(response.read().decode())
+> > `;
+> > const echoed = JSON.parse(await run('python', ['-c', request]));
+> > const headers = Object.fromEntries(Object.entries(echoed.headers).map(([k,v]) => [k.toLowerCase(), v]));
+> > const auth = headers.authorization;
+> > if ((Array.isArray(auth) ? auth[0] : auth) !== `Bearer ${token}`) throw new Error('Header injection failed');
+> > console.log('PASS: the upstream received the injected Authorization header');
+> > } finally {
+> > try { if (box) { await runtime.remove(box.id, true); console.log('Removed the test box'); } }
+> > finally { runtime.close(); }
+> > }
+> > }
+> > main().catch(error => { console.error(error); process.exitCode = 1; });
+> >
+> > ```
+> >
+> > ```bash theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> > npx tsx secret_demo.ts
+> > ```
+> > [tab] CLI + REST
+> >
+> > The CLI has no Secret-creation flag. This shell workflow creates the box through the REST API, then uses `boxlite exec` to run inference. Do not put the real credential in `boxlite create -e`.
+> >
+> > Install the latest CLI. You also need Bash, `curl`, `jq`, and `openssl` on your workstation:
+> >
+> > ```bash theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> > curl -fsSL https://sh.boxlite.ai | sh
+> > ```
+> >
+> > Save as `secret_demo.sh`:
+> >
+> > ```bash secret_demo.sh theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> > #!/usr/bin/env bash
+> > set -euo pipefail
+> > BASE='https://api.boxlite.ai'
+> > if [[ -z "${BOXLITE_API_KEY:-}" ]]; then
+> > read -r -s -p 'BoxLite Cloud API key: ' BOXLITE_API_KEY
+> > printf '\n'
+> > fi
+> > export BOXLITE_API_KEY
+> > WORK=$(mktemp -d)
+> > BOX=''
+> > api() {
+> > local route=$1
+> > shift
+> > printf 'header = "Authorization: Bearer %s"\n' "$BOXLITE_API_KEY" |
+> > curl -q --config - --fail --silent --show-error "$BASE/v1$route" "$@"
+> > }
+> > cleanup() {
+> > if [[ -n "$BOX" ]]; then
+> > if api "/boxes/$BOX?force=true" -X DELETE >/dev/null; then
+> > printf 'Removed the test box\n'
+> > else
+> > printf 'Cleanup failed; remove box %s in the console\n' "$BOX" >&2
+> > fi
+> > fi
+> > rm -rf "$WORK"
+> > }
+> > trap cleanup EXIT
+> > TOKEN="demo-not-a-real-key-$(openssl rand -hex 16)"
+> > jq -n --arg token "$TOKEN" '{image:"python:alpine",auto_stop:0,auto_delete:0,
+> > secrets:[{name:"demo",value:$token,hosts:["httpbingo.org"],
+> > headers:{Authorization:"Bearer {value}"}}]}' > "$WORK/create.json"
+> > BOX=$(api /boxes -H 'Content-Type: application/json' \
+> > --data-binary @"$WORK/create.json" | jq -er '.box_id')
+> > printf 'Created box: %s\n' "$BOX"
+> > boxcli() { boxlite --home "$WORK/home" --url "$BASE" --path-prefix '' "$@"; }
+> > boxcli start "$BOX" >/dev/null
+> > boxcli exec "$BOX" -- env > "$WORK/environment"
+> > test -s "$WORK/environment"
+> > if grep -Fq "$TOKEN" "$WORK/environment"; then
+> > echo 'Guest environment contains the test value' >&2
+> > exit 1
+> > fi
+> > echo 'PASS: the test value is absent from the guest environment'
+> > REQUEST=$(cat <<'PY'
+> > import ssl, urllib.request
+> > req = urllib.request.Request("https://httpbingo.org/headers",
+> > headers={"Authorization": "Bearer <BOXLITE_SECRET:demo>"})
+> > ctx = ssl.create_default_context(cafile="/etc/ssl/certs/ca-certificates.crt")
+> > with urllib.request.urlopen(req, context=ctx, timeout=30) as response:
+> > print(response.read().decode())
+> > PY
+> > )
+> > boxcli exec "$BOX" -- python -c "$REQUEST" > "$WORK/echo.json"
+> > jq -e --arg expected "Bearer $TOKEN" \
+> > '(.headers | with_entries(.key |= ascii_downcase) | .authorization) |
+> > (if type == "array" then .[0] else . end) == $expected' \
+> > "$WORK/echo.json" >/dev/null
+> > echo 'PASS: the upstream received the injected Authorization header'
+> >
+> > ```
+> >
+> > ```bash theme={"theme":{"light":"github-light","dark":"github-dark"}}
+> > bash secret_demo.sh
+> > ```
+> Expected output includes both `PASS` checks and `Removed the test box`.
+## Troubleshooting
+| Symptom | What to check |
+| Cloud rejects the SDK request | Use your BoxLite Cloud API key for `ApiKeyCredential`; use the provider key only for `Secret.value`. |
+| `Secret` reports a missing `headers` argument | Supply an explicit mapping, such as `headers={"Authorization": "Bearer {value}"}`. |
+| The provider returns `401` or `403` | Check the credential, its permissions, the exact destination hostname, and whether the application sends the configured header. |
+| No injection occurs | A matching host and an existing target header are both required; a placeholder in an unrelated header does not trigger injection. |
+| TLS certificate verification fails | Configure your client to use the box's system CA bundle, as the Python example does. Do not disable verification. |
+| A request to a different host still contains the placeholder | Expected: that host is outside the Secret's injection scope. |
+| The example fails during cleanup | Use the printed box ID to remove the test box in the console after connectivity returns. |
+## Next steps
+> Configure your agent's provider key as a placeholder and run real tasks.
+> Restrict where your box can connect, independently of Secret injection.
+=====
+Source: https://docs.boxlite.ai/cloud/vs-opensource
+Compare the sandbox primitives in open-source BoxLite with the compute, storage, networking, and platform primitives in BoxLite Cloud.
+**Open-source BoxLite gives your application sandbox primitives. BoxLite Cloud gives it the primitives for running agent applications in the cloud.**
+The open-source runtime creates isolated Linux environments, runs processes, manages files, and controls access to host resources. Cloud builds on that runtime with managed compute, storage, service endpoints, domains, lifecycle policies, and organization-level access.
+The difference is both **what your application can compose** and **who operates it**. A Cloud volume, domain, or checkpoint has its own platform lifecycle and APIs beyond the execution of one box.
+## Start with the work you want to do
+| Your situation | Start here |
+| You are building a local agent tool or operating your own execution infrastructure | Embed the [open-source sandbox library](/getting-started/quickstart) |
+| Your model needs a remote environment to calculate, transform data, or run generated code | Follow the [Cloud code interpreter quickstart](/cloud/code-interpreter) |
+| You want to deploy an application and share its URL | Follow the [Cloud deployment quickstart](/cloud/quickstart) |
+| You want a personal agent available beyond your laptop, with a workspace it can return to | Follow the [Agent runtime quickstart](/cloud/agent-runtime) |
+You can complete a Cloud quickstart with one box. Add volumes, checkpoints, and domains when your application needs them.
+## Compare the primitives
+Here, **open source** refers to BoxLite's embeddable sandbox runtime. Its optional REST server exposes runtime capabilities; Cloud adds the platform services described below.
+### Compute, state, and storage
+| Primitive | Open-source BoxLite | BoxLite Cloud |
+| **Compute** | Create boxes on a compatible host; execute commands, stream output, and work with files | Provision remote [boxes](/cloud/boxes) as organization resources with configurable capacity and platform-enforced quotas |
+| **Workspace state** | Keep a box's disk and installed tools in the local runtime's storage | Keep a remote workspace across sessions, with its lifecycle managed independently of your client process |
+| **Volumes** | Host bind mounts and local named volumes, backed by storage on your execution host | Managed [volumes](/cloud/volumes) with their own IDs and create/list/delete APIs, mountable by boxes independently of their lifetimes |
+| **Saved environments** | Local disk snapshots, box cloning, and portable export/import archives | Managed [checkpoints](/cloud/checkpoints) that save a stopped box's disk and configuration and create new boxes from that baseline |
+| **Images** | OCI image pulling, local caching, and registry credentials | A managed [image catalog](/cloud/images), curated images, version aliases, and private registry access |
+Both products can preserve data beyond a single command. The storage boundary differs: a local named volume belongs to your runtime's host storage; a Cloud volume is a resource managed by the platform.
+Local snapshots and Cloud checkpoints also have different APIs and constraints. Cloud checkpoints save disk state, not running process memory; follow the [checkpoint guide](/cloud/checkpoints) for eligibility rules.
+### Networking, credentials, and lifecycle
+| Primitive | Open-source BoxLite | BoxLite Cloud |
+| **Service access** | Guest connections, tunnels, and port publication on your host | Managed [tunnels and HTTPS access](/cloud/network) connecting external clients to guest services, with inbound access policies |
+| **Stable addresses** | Public DNS, TLS, and routing require infrastructure outside the sandbox runtime | Organization-owned [domains](/cloud/domains) bound to a box's port; rebind an address when replacing the box |
+| **Secret access** | Host-side secret injection into selected outbound request headers, keeping real values outside the guest | [Secrets](/cloud/secrets) supplied to Cloud for use by hosted boxes, with server-side credential delivery to the execution infrastructure |
+| **Lifecycle policies** | Explicit start/stop and local cleanup behavior; local `auto_stop` is unsupported | Platform [idle-stop, wake-on-access, and delayed deletion](/cloud/box-lifecycle), configurable per box |
+Secret injection and egress restrictions are shared runtime capabilities. Cloud's addition is their integration with hosted execution and platform access controls.
+A local forwarded port is useful for a tool on your machine. A Cloud domain gives an application a stable public address whose binding can outlive the box it points to.
+### Platform services built around the primitives
+Cloud also provides services that the sandbox library does not supply:
+| Service | What Cloud provides |
+| **Organization access** | Organizations, membership and roles, API authentication, and authorization for platform resources |
+| **Resource governance** | Organization limits, running concurrency controls, usage accounting, and billing |
+| **CI** | [GitHub Actions integration](/cloud/ci/index) that provisions temporary execution environments and reclaims them after jobs |
+These services support applications with many users and workloads. Building an equivalent service around the open-source library requires additional infrastructure and application code.
+Availability and limits depend on your [plan](/cloud/plans). The linked capability guides own their configuration details and restrictions.
+## What this changes for an agent application
+Suppose a coding agent needs to work across sessions and publish the application it builds.
+With **open source**, a box supplies the isolated workspace and tools. You can mount host storage and expose ports locally. Public hosting, stable addresses, tenant access, and fleet operations require additional systems around the runtime.
+With **Cloud**, your application can compose these resources:
+1. A **box** runs the agent and keeps its working environment.
+2. A **volume** keeps selected data independently of that box; a **checkpoint** provides a saved baseline for new workers.
+3. A **Secret** lets the agent call a model without putting the provider key in the guest.
+4. A **tunnel and domain** make the resulting application reachable at a stable address.
+Each resource serves a different purpose. Use only what your workload needs: a code interpreter or CI job can use a temporary box, while a long-running agent or hosted application can keep its environment available.
+Continuous workloads can disable idle-stop. Automatic suspension and wake-on-access are optional policies, not prerequisites for deploying an agent.
+## Choose your starting point
+> Choose open source for local agent tools, direct host integration, or a sandbox component inside infrastructure you operate.
+> Choose Cloud when your application needs remote compute and managed storage, networking, credentials, or team-level resource control.
+The SDKs provide access to both products, but matching method names do not imply identical resource semantics. When moving an application, review its storage, service exposure, saved-state operations, and lifecycle policies alongside the runtime connection.
+=====

@@ -1,0 +1,206 @@
+# Ephemeral Boxes
+
+Create an Ephemeral Box, a sandbox in the API, SDKs and CLI, with one spec on every provider, then run commands, move files, open preview URLs, take snapshots, and destroy it.
+
+## One Spec for Every Provider
+
+A create request describes the sandbox once, and Sandcovery translates it for the provider it picks.
+
+| Field | Meaning |
+| - | - |
+| `arch` | <CodeText text="The CPU architecture of a Linux sandbox: `x64` or `arm64`. It runs only on a provider that runs that architecture. Null or unset means `x64`. A Windows or macOS sandbox takes no `arch`." /> |
+| `disk_mib` | <CodeText text="Disk size in MiB, at least 1024. Null or unset takes the provider default." /> |
+| `docker` | <CodeText text="Whether the job runs Docker on the sandbox. True runs it only on a provider whose sandbox runs Docker from boot, at any TTL. Null or unset means false." /> |
+| `egress` | <CodeText text="Outbound network access, an object whose `mode` is `allow_all`, `deny_all`, or `allowlist` with the `destinations` the sandbox may reach. Null or unset allows all outbound access, so it runs only on a provider whose `egress_modes` include `allow_all`. On any other provider, set `mode` to one of its `egress_modes`. When Sandcovery's free pool runs a sandbox on Sandworm, null or unset gets the free pool's policy instead: the Internet stays on until the sandbox has sent and received 10 GiB, counted per container by Cloudflare, and then Sandworm ends the sandbox, up to
+| `env` | <CodeText text="Environment variables by name. Sandcovery passes them to the provider and never returns them. Null or unset sets none." /> |
+| `gpu` | <CodeText text="GPUs for the sandbox, `count` from 1 to 8 of one `type`. It runs only on a provider that runs `count` GPUs of `type`, which picks the sandbox's region itself, so a GPU sandbox takes no `region`. Its list price adds each GPU's hourly price to the price of its size. Null or unset adds no GPU." /> |
+| `idle_timeout_seconds` | <CodeText text="Seconds without a running command, at least 60, after which the provider pauses the sandbox. Null or unset means no idle timeout." /> |
+| `image` | <CodeText text="An OCI image reference. Null or unset means the provider's default image for `os`." /> |
+| `os` | <CodeText text="The operating system the sandbox runs: `linux`, `windows`, or `macos`. It runs only on a provider that runs that operating system. Null or unset means `linux`." /> |
+| `ports` | <CodeText text="Up to 8 ports to expose for preview URLs. Some providers expose only these ports, and others expose any port of the sandbox, declared or not. Null or unset declares none." /> |
+| `region` | <CodeText text="A coarse region, such as `asia`, `eu`, `sa`, or `us`. A sandbox runs in a data center of the routed provider inside that region. The API adds regions over time. Null or unset allows any region." /> |
+| `ttl_seconds` | <CodeText text="Seconds from creation, from 60 to 86400, after which Sandcovery destroys the sandbox, even when the client is gone. Null or unset means 3600, and the API key may cap it lower." /> |
+| `slug` | <CodeText text="The provider and size to try first, written `<provider>/<vcpu>x<memory_gib>` and optionally followed by a routing suffix, such as `boat/2x4` or `sandcovery/4x8:cheapest`. Null or unset tries only `slugs`." /> |
+| `slugs` | <CodeText text="Slugs to try in order, from 1 to 8, as OpenRouter takes `models`. Within a `sandcovery/` slug, a failed create (capacity, quota, a provider 5xx, or a timeout) first falls back across that slug's candidates, then the create moves to the next slug. A provider is tried at most once a create, at the size of the first slug that reaches it. Null or unset tries only `slug`." /> |
+| `api_key_id` | <CodeText text="The API key a signed-in dashboard session creates under. The sandbox then runs under that key's limits and belongs to that key, as if the key had sent the request. An admin may name any live API key of the organization, and a member only a key made for them. Null or unset creates with the session itself, which only an admin may do. A request authenticated by a key always creates under that key, so a non-null value from one answers 400 `invalid_request`." /> |
+| `provider` | <CodeText text="Routing preferences in the shape of OpenRouter provider preferences, applied to every slug: `only`, `ignore`, and the API key's provider allowlist filter each slug's candidates. A slug's suffix sets `sort` for that slug, and a slug whose suffix disagrees with `sort` answers 400 `invalid_request`. Null or unset applies no routing preferences." /> |
+| `snapshot_id` | <CodeText text="A snapshot to start from. A provider's own snapshot starts on that provider, or, while its file copy is kept, on a provider that a slug or `provider.only` names instead. A snapshot that is a file copy alone routes like any other create. With egress null or unset, the sandbox keeps a `deny_all` or `allowlist` policy of the sandbox the snapshot came from, and otherwise gets what null gives on its own provider. Null or unset starts from the image." /> |
+| `template_id` | <CodeText text="A template of the organization to start from, with `image` and `snapshot_id` null or unset. Each candidate provider starts from the template's build in that provider account, and the first create on a provider that needs a build starts that build and moves on to the next candidate. When no candidate starts the sandbox sooner, the create waits for that build, up to 30 minutes and never past the sandbox's expiry, then starts the sandbox from it. A provider that neither takes an image nor builds one, or with no Dockerfile build for a Dockerfile template, is not a
+
+[Routing](/docs/routing) explains `slug`, `slugs`, and `provider`, and [snapshots](#snapshots) explain `snapshot_id`.
+
+With no slug, a create runs `sandcovery/2x4`. The standard sizes are `1x2`, `2x4`, `4x8`, and `8x16`.
+
+When no candidate provider can enforce an option you set, the create fails with `unsupported` and never ignores the option.
+
+## Operations
+
+| Operation | What It Does |
+| - | - |
+| Create | Starts a sandbox on the routed provider |
+| Exec | Runs a command and returns its output at once or as a stream of server-sent events |
+| Detached exec | Starts a command and returns once it starts, leaving it running, on providers with detached commands |
+| Files | Lists, downloads, and uploads files |
+| Preview URLs | Returns a URL for a port inside the sandbox |
+| Pause and resume | Stops and restarts a sandbox, on providers that pause |
+| Snapshot | Saves the sandbox, as [Snapshots](#snapshots) describes |
+| List snapshots | Lists your organization's snapshots, newest first, each one a `snapshot_id` a create can start from |
+| Destroy | Ends the sandbox |
+| List | Lists your sandboxes and their status, a page at a time |
+
+Routing happens only at create. A sandbox stays on its provider for its whole life, and every later call goes to that provider.
+
+One upload call takes at most 100 MiB. A larger body is refused before it reaches the Sandcovery API, so it answers 413 with an HTML page instead of a JSON error. A file over 100 MiB, up to 1 GiB on Modal, goes through the start upload call, which answers a presigned URL for each part, and the finish upload call once every part is sent. The Node SDK's `writeFile` and the Python SDK's `write_file` take that route on their own for a file over 100 MiB. An upload sent without a Content-Length header, such as a chunked one, is at most 32 MiB, and a longer one answers 413 `body_too_large`. The SDKs 
+
+A file upload past the largest file Sandcovery writes to the sandbox's provider is not written. It answers 422 `unsupported` naming that limit, before the provider is called.
+
+## Commands
+
+An exec request takes these fields.
+
+| Field | Meaning |
+| - | - |
+| `command` | <CodeText text="A shell command line, run by a POSIX shell on a Linux or macOS sandbox and by Windows PowerShell on a Windows sandbox." /> |
+| `cwd` | <CodeText text="Working directory. Null or unset runs it in the provider's default directory." /> |
+| `env` | <CodeText text="Environment variables for this command only, each name holding only ASCII letters, digits, and underscores and not starting with a digit. Null or unset sets none." /> |
+| `timeout_seconds` | <CodeText text="Seconds after which the command is killed. Null or unset runs it for 5m, or for the longest command the sandbox's provider runs when that is shorter." /> |
+
+A command with no `timeout_seconds` runs for up to 300s, or for the longest command the sandbox's provider runs when that is shorter. A command whose `timeout_seconds` is past the longest command the sandbox's provider runs does not run. Exec and the stream answer 422 `unsupported` naming that limit, before the provider is called.
+
+A command still running at its `timeout_seconds` is killed. When the provider reports that kill, exec answers 200 with exit code 137 and the stdout and stderr the command wrote before then, and the stream ends with an `exit` event carrying 137. When the provider stops answering without reporting a kill, exec answers 502 `provider_error`.
+
+When Sandworm has ended a sandbox at the free pool's 10 GiB, exec on it answers 409 `conflict` with the message "The sandbox is not running."
+
+Some providers also cap the length of a command, in bytes or in characters. A provider may wrap or encode the command to set its working directory, env, and time limit, so Sandcovery measures the command it will send, not the command as written. When that is past the limit, exec, the stream, and a detached command answer 422 `unsupported` naming the limit and what it counts, before the provider is called.
+
+## Snapshots
+
+A snapshot saves a copy of the sandbox's files: its home folder without `.cache`, and `/workspace` when it exists, packed to at most 1 GiB. Only a running sandbox gives that copy, so resume a paused one first. The copy holds files, not running processes or memory, and is kept for 7 days. Sandcovery takes these copies until October 23, 2027. Outside Windows, the copy needs GNU tar and curl in the sandbox, so a sandbox without them, such as one on Blaxel's default image, saves no copy, and where the snapshot is the copy alone it answers 422 `unsupported` naming what the sandbox lacks.
+
+On a provider that takes snapshots, such as Amazon EC2, the snapshot is also that provider's own. A sandbox started from it runs on that provider, or, when its copy was saved, for those 7 days on another provider you ask for. On a provider that takes none, such as [AWS Lambda MicroVMs](/docs/providers/aws-lambda-microvms), on free vCPUh, and on credits on a provider that lists no snapshot storage price, the snapshot is the copy alone, and a sandbox started from it is routed like any other create.
+
+A provider's own snapshot of a sandbox on credits counts toward the organization's snapshot storage until it is deleted. Every plan includes 50 GB of it. Pro and the Enterprise plan bill storage above that at $0.05 per GB-month on the monthly invoice, and on Free a snapshot answers 409 `conflict` once less than 1 GB of the 50 is left.
+
+## Detached Commands
+
+`POST /api/v1/sandboxes/{id}/exec/detached` starts a command, such as a server or a long job, and answers `202` with `started_at` once the provider reports it started. The command keeps running until it exits or the sandbox ends, with no timeout, and its output is not kept, so redirect it to a file you read later. A provider with no detached commands of its own answers `unsupported`.
+
+```sh
+sandcovery sandboxes detachExecSandbox -sandbox_id sbx_... -command 'node server.js >server.log 2>&1'
+```
+
+The TypeScript SDK calls it `sandboxes.execDetached`, and the Python SDK `sandboxes.exec_detached`.
+
+## Guaranteed Teardown
+
+Sandcovery records each sandbox before it asks the provider to create it, and arms a timer for its TTL. When the TTL ends, Sandcovery destroys the sandbox, even if your client crashed or lost the create response. Snapshots are not destroyed with the sandbox. Pausing does not move the TTL.
+
+## Idempotent Creates
+
+Send an `Idempotency-Key` header on each create. A retry with the same key and body, from the same API key or the same signed-in person in the organization, starts no second sandbox. It returns that sandbox as it is now, so a retry after you destroy it returns it destroyed. A retry with another body fails with `409`.
+
+## Estimated Cost
+
+Each sandbox shows an estimated cost from the provider's rate card price for its size, its GPUs, and its running time, in integer micro-dollars. A sandbox on a provider account Sandcovery pays for is priced in the region it runs in. Once a sandbox ends, its cost rounds its running time up to the provider's billing increment and minimum, such as one minute on AWS EC2. The provider's own bill is the record of what you owe them.
+
+Source: https://www.sandcovery.com/docs/sandboxes
+
+# Templates
+
+Start sandboxes from one OCI image or Dockerfile, and see which providers start a sandbox from a template.
+
+A template is one OCI image or one Dockerfile that sandboxes start from. Create it on [Templates](/app/templates) in the dashboard or with `POST /api/v1/templates`, then pass its ID as `template_id` when you create a sandbox, with `image` and `snapshot_id` unset.
+
+## Which Providers Start a Template
+
+An image template starts on Agent37, Agent37 VM, Azure Container Apps Sandboxes, Blaxel, BoxLite Cloud, briq, Chalk Sandboxes, Cloud Run sandboxes, Daytona, Daytona v2, E2B, Fly Machines, Fly Machines Performance, Heaven, Hugging Face Sandboxes, kosa8 Cloud, microsandbox cloud, Modal Sandboxes, Namespace, Namespace Devboxes, Nirvana Agent Sandboxes, Northflank, Prime Intellect, Render, Run Cloud, Runtime Cloud, and Your machine.
+
+A Dockerfile template starts on Agent37, Agent37 VM, Blaxel, Daytona, and E2B.
+
+A provider that starts a sandbox from an image reference takes the template's image as it is. Every other provider builds the template in your provider account on the first create there, and later creates on that account reuse the build. A template a provider builds never starts with a GPU, and a provider that builds at one fixed size starts it at that size only, 2 vCPU and 4 GiB. While a build runs, the create tries the next provider, and when none starts the sandbox sooner it waits for the build, up to 30 minutes and never past the sandbox's expiry.
+
+A template create that routes to Sandworm builds the template on the first create: a builder pulls the image or builds the Dockerfile and Cloudflare keeps the result for 30 days after its last start, so later creates start in a few seconds. A build stops after 10 minutes, and the image and its layers must fit the 8 GiB disk of a 2 vCPU and 4 GiB sandbox, the only size Sandworm starts a template at. Sandworm starts no template with a GPU.
+
+A Sandworm template sandbox runs commands and files inside your image, and its egress follows the create like any Sandworm sandbox. The image needs `sh`, `sleep` and `timeout`, since Sandworm keeps its container running with `sleep` and runs every command through `sh` under `timeout`, and a build of an image without them fails. The sandbox runs the image's filesystem and environment, not its ENTRYPOINT or CMD, takes no snapshot, and refuses a create that asks for Docker. A build that downloads more than 10 GB stops. A command that runs past its timeout is killed, but on an image whose `timeout
+
+## When No Provider Can Start It
+
+A create or estimate that would route without its template, but whose template no provider it can use starts, answers 422 `unsupported`. A request with no provider at all answers the usual credential or credit error instead. The 422 message names the providers that start that kind of template, and asks you to add a credential for one of them at [Provider Credentials](/app/credentials) or to create the sandbox without a template. The create form in the dashboard shows the same message before you create, and keeps **Create Ephemeral Box** off.
+
+Source: https://www.sandcovery.com/docs/templates
+
+# Routing
+
+Name a provider and size with a slug, pick providers by price, start latency, or uptime, and fall back when a create fails.
+
+## Slugs
+
+A create names its provider and size with a slug, `<provider>/<vcpu>x<memory_gib>`, in the shape of [OpenRouter model slugs](https://openrouter.ai/docs/guides/overview/models).
+
+| Slug | Runs |
+| - | - |
+| `boat/2x4` | boat only, at 2 vCPU and 4 GiB |
+| `sandcovery/2x4` | At 2 vCPU and 4 GiB, the candidate that bills by use with the lowest hourly price in the first capacity group that can run it |
+| `sandcovery/2x4:fastest` | At 2 vCPU and 4 GiB, the candidate with the lowest measured start latency in the first capacity group that can run it |
+| `sandcovery/nx16:cheapest` | Each candidate's cheapest size with 16 GiB and any vCPU count, ranked by hourly price |
+| `e2b/2xn` | E2B's cheapest size with 2 vCPU and any memory |
+
+A provider name pins that provider, and `sandcovery` routes across every candidate, as `openrouter/auto` does. Memory is any whole number of MiB written in GiB, such as `2x0.5` or `2x1.5`. Either number may be `n`, meaning any value, and each provider then runs its cheapest size that matches. With no slug, a create runs `sandcovery/2x4`.
+
+A suffix sets the ranking for that slug. On a pinned provider, it picks among that provider's matching sizes. Across providers it ranks within a capacity group, so a candidate on your own credential comes before a cheaper or faster one on Sandcovery Credit, as [How a Create Is Routed](#how-a-create-is-routed) says.
+
+| Suffix | Ranks Candidates By |
+| - | - |
+| `:cheapest` | Hourly price, among the providers that bill by use |
+| `:fastest` | Measured start latency |
+| `:most-reliable` | Uptime over the last 15m, from the latest hourly probe, held for 70m after its roll-up |
+
+The latest hourly uptime is held for 70m after its roll-up, 10m past the next one's due time, so `:most-reliable` has an uptime at every minute of the hour. When a roll-up is more than 10m overdue, a slug whose candidates all have none answers 422 `unsupported`, unless your `order` names one. A slug with no suffix routes as `:cheapest`, so `sandcovery/2x4` and `sandcovery/2x4:cheapest` pick the same provider. A provider that charges by the month has no per-use price to compare, so `:cheapest` never picks one. Its hourly price spreads its plan over a 730-hour month. A slug that pins it, such as
+
+A malformed slug or an unknown suffix answers 400 `invalid_request`. A slug that no candidate provider can run answers 422 `unsupported`, with `options` listing slugs that would run. The response's `slug` is the provider and size the sandbox runs on, such as `boat/2x4`.
+
+## Fallback Slugs
+
+`slugs` lists up to 8 slugs to try in order, as OpenRouter's `models` does. With both `slug` and `slugs`, `slug` goes first.
+
+```json
+{ "slugs": ["boat/2x4", "sandcovery/nx16:cheapest"] }
+```
+
+Within a `sandcovery/` slug, a failed create falls back across that slug's candidates, then moves to the next slug. A provider is tried at most once a create, at the size of the first slug that reaches it.
+
+## How a Create Is Routed
+
+1. Sandcovery lists the candidates in three groups: the providers you hold a credential for, then the provider of your [free vCPUh](/docs/billing#free-vcpuh) while they cover the sandbox's full TTL, then the providers Sandcovery Credit pays for. It tries the groups in that order.
+2. It drops each provider that cannot run your spec, such as one whose sandboxes run another operating system than your `os`, that your API key does not allow, or that your preferences exclude.
+3. Within each group, it puts your own computer, connected as the [Your machine](/docs/providers/engine) provider, first. It ranks the rest of the group by the slug's routing suffix or `sort`, or by hourly price, as `:cheapest` does, when you give neither. A comparison of hourly prices across providers leaves out a provider that charges by the month. Free vCPUh spend no credits, so a free vCPUh candidate comes before a Sandcovery Credit candidate with a lower list price. An estimate names each candidate's group in `capacity`.
+4. It moves a provider whose own status page reports an active major or critical incident, or whose 15m uptime on the [provider board](/providers) is 0, behind every other candidate in its group, unless your `order` names it.
+5. It creates on the first candidate and, when fallbacks are on, moves to the next one after a failed create, then to the next slug.
+
+A create counts as failed on a capacity or quota error, a provider 5xx, or a timeout. Any other refusal stops the create: one such as an invalid credential with 502 `provider_error`, and an option the provider cannot apply, such as a restore at a size or region other than its snapshot's, with 422 `unsupported`. When the refusal comes on one of your own credentials, Sandcovery first tries your other credentials left in the route, and never moves on to Sandcovery Credit or another account Sandcovery holds. The response and the [activity log](/app/activity) list every attempt.
+
+## Provider Preferences
+
+Set preferences in the `provider` object of a create request, as OpenRouter's `provider` object does. They filter and order the candidates of every slug.
+
+| Field | Meaning |
+| - | - |
+| `order` | Providers to try first, in this order |
+| `only` | The only providers to use |
+| `ignore` | Providers to skip |
+| `sort` | Rank by `price`, `latency`, or `uptime`, for slugs with no suffix |
+| `allow_fallbacks` | Whether to try the next candidate of the same slug after a failed create (default `true`) |
+
+```json
+{
+ "slug": "sandcovery/2x4",
+ "provider": {
+ "order": ["daytona", "e2b"],
+ "allow_fallbacks": true
+ }
+}
+```
+
+Source: https://www.sandcovery.com/docs/routing
+
+# Benchmarks
