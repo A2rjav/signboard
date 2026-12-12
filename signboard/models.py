@@ -25,7 +25,7 @@ class Service(BaseModel):
     category: str = "General"
     price_inr: int | None = Field(default=None, ge=0)
     variants: list[Variant] = Field(default_factory=list)
-    duration_min: int = Field(default=30, gt=0)
+    duration_min: int = Field(default=30, ge=1)
     notes: str | None = None
     confidence: float = Field(default=1.0, ge=0.0, le=1.0)
 

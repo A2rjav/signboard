@@ -1,0 +1,55 @@
+{
+  "calls": [
+    {
+      "name": "request_booking",
+      "args": {
+        "customer_name": "Rohan",
+        "agent_name": "Claude",
+        "service_id": "haircut-gents-ladies",
+        "start": "2026-12-14T18:00:00+05:30",
+        "variant": "Gents"
+      }
+    }
+  ],
+  "text": "",
+  "model_content": {
+    "parts": [
+      {
+        "media_resolution": null,
+        "code_execution_result": null,
+        "executable_code": null,
+        "file_data": null,
+        "function_call": {
+          "id": "call_5251597728195464494",
+          "args": {
+            "customer_name": "Rohan",
+            "agent_name": "Claude",
+            "service_id": "haircut-gents-ladies",
+            "start": "2026-12-14T18:00:00+05:30",
+            "variant": "Gents"
+          },
+          "name": "request_booking",
+          "partial_args": null,
+          "will_continue": null
+        },
+        "function_response": null,
+        "inline_data": null,
+        "text": null,
+        "thought": null,
+        "thought_signature": "EqUDCqIDAVjVB3tWESIDGOR2sTs3ZjLQBy954B1QWzlCH3XP-g-JE3Ua7drC5EPjPoI4-vpih6HefAMAoF6tqWF3x-6zlzTfSSNhO_mkT15W1XXNs9WiQWUveWCBV5Tzc1zxZM0kcX73XiSkikFnS88H7SOWLpPTGKla3i7ClwYYBjzHrhFFn0z2y1lkymp6PWSgLiI6ERK0ijZ5q6kL5bWGiEEw5wZBvO_JtgouSMu51q5IlaJ3X0Z8s_R2Rra8uU17sA7_wzKNgSgr3Aksw-gM30VFueAtmBhpXg2Mk8r_7U-Mjev6sgGIWPVHOPVa75t-Hw7giAjNTjRzXehL5hq3XX2BwNzs18I27ufW44CMxvrRhOE7R3Gaf-ky4bKp_gBJYRLt7gLAss7w2e2qlPbUaClU2Xy5D3aY5IOWFzjRa61zqY2BXmvTTZdwicory5qYueIe5KMwfBfoksDEimqS5m-ZNi74G0bbYmDgPaNEMxZBbyrL1PCDRWTCXK8ijhtpFl-Ou6oSmdftngDmMHls04aa5pnc4SHpm_owhqWBGI0Zhi61jg==",
+        "video_metadata": null,
+        "tool_call": null,
+        "tool_response": null,
+        "part_metadata": null,
+        "audio_transcription": null,
+        "media_processing": null,
+        "speech_metadata": null,
+        "document_metadata": null,
+        "spreadsheet_metadata": null,
+        "audio_metadata": null,
+        "image_metadata": null
+      }
+    ],
+    "role": "model"
+  }
+}

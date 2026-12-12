@@ -1,0 +1,134 @@
+"""WhatsApp mirror + optional Twilio sender and SSE event bus."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import os
+import threading
+import uuid
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+logger = logging.getLogger(__name__)
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+class HubEventBus:
+    """Thread-safe mirror log and SSE broadcast bus."""
+
+    def __init__(self) -> None:
+        self._lock = threading.RLock()
+        self.mirror_log: list[dict[str, Any]] = []
+        self.pipeline: dict[str, Any] = {
+            "stage": "idle",
+            "stages": {},
+            "live_url": None,
+        }
+        self.bookings: list[dict[str, Any]] = []
+        self._subscribers: list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]] = []
+
+    def subscribe(self) -> tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]:
+        loop = asyncio.get_running_loop()
+        q: asyncio.Queue[dict[str, Any]] = asyncio.Queue(maxsize=200)
+        with self._lock:
+            self._subscribers.append((loop, q))
+        return loop, q
+
+    def unsubscribe(self, sub: tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]) -> None:
+        with self._lock:
+            if sub in self._subscribers:
+                self._subscribers.remove(sub)
+
+    def emit(self, event_type: str, data: Any) -> None:
+        payload = {"type": event_type, "data": data, "ts": datetime.now(IST).isoformat()}
+        with self._lock:
+            subs = list(self._subscribers)
+        for loop, q in subs:
+            if loop.is_closed():
+                continue
+            try:
+                loop.call_soon_threadsafe(q.put_nowait, payload)
+            except Exception:
+                pass
+
+    def append_mirror(
+        self,
+        direction: str,
+        owner_id: str,
+        text: str,
+        media_url: str | None = None,
+    ) -> dict[str, Any]:
+        entry = {
+            "id": uuid.uuid4().hex[:10],
+            "direction": direction,
+            "owner_id": owner_id,
+            "text": text,
+            "media_url": media_url,
+            "ts": datetime.now(IST).isoformat(),
+        }
+        with self._lock:
+            self.mirror_log.append(entry)
+        self.emit("mirror_message", entry)
+        return entry
+
+    def update_pipeline(self, stage: str, detail: dict[str, Any]) -> None:
+        with self._lock:
+            self.pipeline["stage"] = stage
+            self.pipeline["stages"][stage] = detail
+            if "live_url" in detail and detail["live_url"]:
+                self.pipeline["live_url"] = detail["live_url"]
+            snapshot = json.loads(json.dumps(self.pipeline))
+        self.emit("pipeline_update", snapshot)
+
+    def upsert_booking(self, booking: dict[str, Any]) -> None:
+        with self._lock:
+            idx = next((i for i, b in enumerate(self.bookings) if b.get("id") == booking.get("id")), None)
+            if idx is None:
+                self.bookings.insert(0, booking)
+            else:
+                self.bookings[idx] = booking
+        self.emit("booking_updated", booking)
+
+    def snapshot(self) -> dict[str, Any]:
+        with self._lock:
+            return {
+                "mirror_log": list(self.mirror_log),
+                "pipeline": json.loads(json.dumps(self.pipeline)),
+                "bookings": list(self.bookings),
+            }
+
+
+def send(
+    to: str,
+    text: str,
+    media_url: str | None = None,
+    bus: HubEventBus | None = None,
+) -> dict[str, Any]:
+    """Send an outbound WhatsApp message (mirror log + Twilio if configured)."""
+    sid = os.environ.get("TWILIO_ACCOUNT_SID", "").strip()
+    token = os.environ.get("TWILIO_AUTH_TOKEN", "").strip()
+    from_num = os.environ.get("TWILIO_WHATSAPP_FROM", "").strip()
+
+    twilio_sid: str | None = None
+    if sid and token and from_num and to.startswith("whatsapp:"):
+        try:
+            from twilio.rest import Client
+
+            client = Client(sid, token)
+            kwargs: dict[str, Any] = {"from_": from_num, "to": to, "body": text}
+            if media_url:
+                kwargs["media_url"] = [media_url]
+            msg = client.messages.create(**kwargs)
+            twilio_sid = msg.sid
+        except Exception as exc:
+            logger.warning("Twilio send failed (mirror still recorded): %s", exc)
+
+    entry = bus.append_mirror("out", to, text, media_url=media_url) if bus else {
+        "direction": "out",
+        "owner_id": to,
+        "text": text,
+        "media_url": media_url,
+    }
+    return {"ok": True, "twilio_sid": twilio_sid, "entry": entry}

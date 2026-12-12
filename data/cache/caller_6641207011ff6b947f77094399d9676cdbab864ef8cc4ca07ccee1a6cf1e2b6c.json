@@ -1,0 +1,90 @@
+{
+  "calls": [
+    {
+      "name": "get_price",
+      "args": {
+        "service_id": "haircut-gents-ladies",
+        "variant": "Gents",
+        "start": "2026-12-14T18:00:00+05:30"
+      }
+    },
+    {
+      "name": "check_slots",
+      "args": {
+        "date": "2026-12-14",
+        "service_id": "haircut-gents-ladies"
+      }
+    }
+  ],
+  "text": "",
+  "model_content": {
+    "parts": [
+      {
+        "media_resolution": null,
+        "code_execution_result": null,
+        "executable_code": null,
+        "file_data": null,
+        "function_call": {
+          "id": "call_3153131040060532705",
+          "args": {
+            "service_id": "haircut-gents-ladies",
+            "variant": "Gents",
+            "start": "2026-12-14T18:00:00+05:30"
+          },
+          "name": "get_price",
+          "partial_args": null,
+          "will_continue": null
+        },
+        "function_response": null,
+        "inline_data": null,
+        "text": null,
+        "thought": null,
+        "thought_signature": "EtgECtUEAVjVB3s5oiKfOBf23cBswadAD53kIoIagdsMZvc-To2QXcKp1srmbeL-mgrcX8zhKOdxa3nKNnOxTO48-UXfsRxKLRghsgRQSVoXVSDMV_PS3gZM8hSiwMKCRD4YV048Yj_q9ya0WWmYZPr_glsMuZwV6H523US96oi5F7XOTwnKM5_TF73K4F5P3_HitjGf6BmmMRIFO8XthKGVuTuwi-w4zbktW6hvSxXI961xkUNIVdWienn3Xu6yxpppEblK3q-qYlD2069KbpSqrByz4KMN4MI2xZOUhcSMFCLpTI9zRaO08DMDM3TUVqyeqzw8aT-0K7doDBCGKQIhIfyeD5Ge2fxLD9v-jIJtCCpTnbcLBJR3ppN8J_ffT1lC5q4CiQ38E7tVmxWgEU5AV0irL-kFGsgB9SBzi_reGghFuVRIbCRgIdLqO3VdyzwDojgkOW3IRk0wUnQE-aXS5OmD4DWHCao1paKqN4ZmOn13kudGsA9JngTtXHIi6XsGPOaQ_wlgxP7G8385mGRKsHyW3OAmmHMGtu3YaAcpWoa2KD1LAH6nRYpsX4ORgzt8rQydrAqMp67dCy1Qox4G57T6rxTOty37IJGlk3Cf8RVHlJba9Fox6eC_1E8BQicgg-BryR7rdSdwQgop5Np2sfiDI3dcd-1jrgqYpnKx5f0tLHF8M9ZJekoaS23lwKJSIK_gZsZLqLL0e-EF9tMqZm9ojstNhzwHiAQ9HjeRceWPn1-UaetKRkl4Yc8ZumA2vlUj6N9uugKlKFUOLOdPJKnFwR7HWsRP",
+        "video_metadata": null,
+        "tool_call": null,
+        "tool_response": null,
+        "part_metadata": null,
+        "audio_transcription": null,
+        "media_processing": null,
+        "speech_metadata": null,
+        "document_metadata": null,
+        "spreadsheet_metadata": null,
+        "audio_metadata": null,
+        "image_metadata": null
+      },
+      {
+        "media_resolution": null,
+        "code_execution_result": null,
+        "executable_code": null,
+        "file_data": null,
+        "function_call": {
+          "id": "call_3153131040060532914",
+          "args": {
+            "date": "2026-12-14",
+            "service_id": "haircut-gents-ladies"
+          },
+          "name": "check_slots",
+          "partial_args": null,
+          "will_continue": null
+        },
+        "function_response": null,
+        "inline_data": null,
+        "text": null,
+        "thought": null,
+        "thought_signature": null,
+        "video_metadata": null,
+        "tool_call": null,
+        "tool_response": null,
+        "part_metadata": null,
+        "audio_transcription": null,
+        "media_processing": null,
+        "speech_metadata": null,
+        "document_metadata": null,
+        "spreadsheet_metadata": null,
+        "audio_metadata": null,
+        "image_metadata": null
+      }
+    ],
+    "role": "model"
+  }
+}

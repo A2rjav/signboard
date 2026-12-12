@@ -1,0 +1,82 @@
+"""Start both the Signboard Hub (port 8800) and Shop Runtime (port 8801) locally."""
+
+from __future__ import annotations
+
+import os
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+
+
+def main() -> None:
+    env = os.environ.copy()
+    hub_host = env.get("HUB_HOST", "127.0.0.1")
+    hub_port = env.get("HUB_PORT", "8800")
+    rt_host = env.get("RUNTIME_HOST", "127.0.0.1")
+    rt_port = env.get("RUNTIME_PORT", "8801")
+
+    env.setdefault("HUB_URL", f"http://{hub_host}:{hub_port}")
+    env.setdefault("RUNTIME_URL", f"http://{rt_host}:{rt_port}")
+    env.setdefault("PUBLIC_BASE_URL", f"http://{rt_host}:{rt_port}")
+    env.setdefault("RUNTIME_TOKEN", "signboard-dev-token")
+
+    rt_proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "uvicorn",
+            "signboard.runtime.app:app",
+            "--host",
+            rt_host,
+            "--port",
+            rt_port,
+        ],
+        cwd=str(ROOT),
+        env=env,
+    )
+    hub_proc = subprocess.Popen(
+        [
+            sys.executable,
+            "-m",
+            "uvicorn",
+            "signboard.hub.app:app",
+            "--host",
+            hub_host,
+            "--port",
+            hub_port,
+        ],
+        cwd=str(ROOT),
+        env=env,
+    )
+
+    print(f"Signboard Hub running at http://{hub_host}:{hub_port}")
+    print(f"Signboard Runtime running at http://{rt_host}:{rt_port}")
+    print("Press Ctrl+C to stop both servers.")
+
+    def _shutdown(*_args) -> None:
+        for p in (hub_proc, rt_proc):
+            if p.poll() is None:
+                p.terminate()
+
+    signal.signal(signal.SIGINT, _shutdown)
+    signal.signal(signal.SIGTERM, _shutdown)
+
+    try:
+        while hub_proc.poll() is None and rt_proc.poll() is None:
+            time.sleep(0.5)
+    except KeyboardInterrupt:
+        _shutdown()
+    finally:
+        for p in (hub_proc, rt_proc):
+            try:
+                p.wait(timeout=5.0)
+            except subprocess.TimeoutExpired:
+                p.kill()
+
+
+if __name__ == "__main__":
+    main()

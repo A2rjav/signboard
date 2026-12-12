@@ -1,0 +1,210 @@
+{
+  "model": "gemini-3.5-flash",
+  "key": "d5a41859af8ed1b3eba9a698588627183df1f63c9915c2257a5f3df3e808d42e",
+  "response": {
+    "slug": "shree-unisex-salon",
+    "name": "SHREE UNISEX SALON",
+    "area": "Indiranagar",
+    "city": "Bengaluru",
+    "phone_display": "+91 98450 12345",
+    "services": [
+      {
+        "id": "haircut-gents-ladies",
+        "name": "Haircut (Gents / Ladies)",
+        "category": "Hair & Grooming",
+        "price_inr": null,
+        "variants": [
+          {
+            "name": "Gents",
+            "price_inr": 300
+          },
+          {
+            "name": "Ladies",
+            "price_inr": 500
+          }
+        ],
+        "duration_min": 30,
+        "notes": null,
+        "confidence": 1.0
+      },
+      {
+        "id": "kids-haircut-under-12-yrs",
+        "name": "Kids Haircut (Under 12 yrs)",
+        "category": "Hair & Grooming",
+        "price_inr": 200,
+        "variants": [],
+        "duration_min": 30,
+        "notes": null,
+        "confidence": 1.0
+      },
+      {
+        "id": "beard-trim-styling",
+        "name": "Beard Trim & Styling",
+        "category": "Hair & Grooming",
+        "price_inr": 150,
+        "variants": [],
+        "duration_min": 20,
+        "notes": null,
+        "confidence": 1.0
+      },
+      {
+        "id": "classic-shave",
+        "name": "Classic Shave",
+        "category": "Hair & Grooming",
+        "price_inr": 120,
+        "variants": [],
+        "duration_min": 20,
+        "notes": null,
+        "confidence": 1.0
+      },
+      {
+        "id": "haircut-beard-combo",
+        "name": "Haircut + Beard Combo",
+        "category": "Hair & Grooming",
+        "price_inr": 400,
+        "variants": [],
+        "duration_min": 45,
+        "notes": null,
+        "confidence": 1.0
+      },
+      {
+        "id": "hair-wash-blow-dry-short-long",
+        "name": "Hair Wash & Blow Dry (Short / Long)",
+        "category": "Hair & Grooming",
+        "price_inr": null,
+        "variants": [
+          {
+            "name": "Short",
+            "price_inr": 250
+          },
+          {
+            "name": "Long",
+            "price_inr": 400
+          }
+        ],
+        "duration_min": 30,
+        "notes": null,
+        "confidence": 1.0
+      },
+      {
+        "id": "hair-spa-short-long",
+        "name": "Hair Spa (Short / Long)",
+        "category": "Hair Treatment & Colour",
+        "price_inr": null,
+        "variants": [
+          {
+            "name": "Short",
+            "price_inr": 800
+          },
+          {
+            "name": "Long",
+            "price_inr": 1200
+          }
+        ],
+        "duration_min": 45,
+        "notes": null,
+        "confidence": 1.0
+      },
+      {
+        "id": "global-hair-colour-short-long",
+        "name": "Global Hair Colour (Short / Long)",
+        "category": "Hair Treatment & Colour",
+        "price_inr": null,
+        "variants": [
+          {
+            "name": "Short",
+            "price_inr": 1500
+          },
+          {
+            "name": "Long",
+            "price_inr": 2400
+          }
+        ],
+        "duration_min": 60,
+        "notes": null,
+        "confidence": 1.0
+      },
+      {
+        "id": "root-touch-up",
+        "name": "Root Touch-Up",
+        "category": "Hair Treatment & Colour",
+        "price_inr": 900,
+        "variants": [],
+        "duration_min": 45,
+        "notes": null,
+        "confidence": 1.0
+      },
+      {
+        "id": "keratin-treatment-short-long",
+        "name": "Keratin Treatment (Short / Long)",
+        "category": "Hair Treatment & Colour",
+        "price_inr": null,
+        "variants": [
+          {
+            "name": "Short",
+            "price_inr": 2500
+          },
+          {
+            "name": "Long",
+            "price_inr": 4000
+          }
+        ],
+        "duration_min": 60,
+        "notes": null,
+        "confidence": 1.0
+      },
+      {
+        "id": "head-oil-massage-30-min",
+        "name": "Head Oil Massage (30 min)",
+        "category": "Hair Treatment & Colour",
+        "price_inr": 350,
+        "variants": [],
+        "duration_min": 30,
+        "notes": null,
+        "confidence": 1.0
+      },
+      {
+        "id": "clean-up-facial",
+        "name": "Clean-Up Facial",
+        "category": "Skin & Beauty",
+        "price_inr": 700,
+        "variants": [],
+        "duration_min": 45,
+        "notes": null,
+        "confidence": 1.0
+      },
+      {
+        "id": "gold-glow-facial",
+        "name": "Gold Glow Facial",
+        "category": "Skin & Beauty",
+        "price_inr": 1400,
+        "variants": [],
+        "duration_min": 60,
+        "notes": null,
+        "confidence": 1.0
+      },
+      {
+        "id": "eyebrow-upper-lip-threading",
+        "name": "Eyebrow & Upper Lip Threading",
+        "category": "Skin & Beauty",
+        "price_inr": 100,
+        "variants": [],
+        "duration_min": 15,
+        "notes": null,
+        "confidence": 1.0
+      }
+    ],
+    "hours": {
+      "open": "10:00",
+      "close": "20:00",
+      "closed_days": [
+        1
+      ],
+      "breaks": []
+    },
+    "chairs": 2,
+    "owner_rules_text": "Walk-ins Welcome • Book via WhatsApp or AI Assistant",
+    "currency": "INR",
+    "spec_version": 1
+  }
+}

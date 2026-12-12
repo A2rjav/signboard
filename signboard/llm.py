@@ -80,6 +80,7 @@ def _call_gemini(
     config = types.GenerateContentConfig(
         response_mime_type="application/json",
         response_schema=schema,
+        thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW),
     )
     response = client.models.generate_content(
         model=model,

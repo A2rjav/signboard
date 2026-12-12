@@ -17,6 +17,7 @@ Rules:
 - If a service has multiple variants with different prices, set price_inr to null and put each variant in variants[{name, price_inr}].
 - If a service has a single price, set price_inr to that integer and variants to [].
 - Set confidence between 0.0 and 1.0 based on legibility (1.0 when crystal clear).
+- Set chairs to 2 unless a chair count is explicitly printed on the rate card.
 - Set currency to 'INR' and spec_version to 1.
 """
 
