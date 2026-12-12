@@ -184,5 +184,7 @@ def generate_price_list(output_path: Path = OUTPUT_PATH) -> Path:
 
 
 if __name__ == "__main__":
+    import sys as _sys
+    _sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     out = generate_price_list()
     print(f"Generated {out}")
