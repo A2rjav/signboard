@@ -24,6 +24,94 @@ IST = timezone(timedelta(hours=5, minutes=30))
 UTC = timezone.utc
 
 
+class LLMUnavailable(RuntimeError):
+    """Every Gemini model in the chain is out of quota or overloaded."""
+
+
+_DAYS = ["monday", "tuesday", "wednesday", "thursday", "friday", "saturday", "sunday"]
+
+
+def _parse_when(need: str, now: datetime) -> tuple[str, str]:
+    """Return (date YYYY-MM-DD, HH:MM) from phrases like 'tomorrow 6pm' or 'saturday 5:30 pm'."""
+    text = need.lower()
+    day = now.date()
+    if "tomorrow" in text:
+        day = day + timedelta(days=1)
+    else:
+        for i, name in enumerate(_DAYS):
+            if name in text:
+                ahead = (i - now.weekday()) % 7 or 7
+                day = day + timedelta(days=ahead)
+                break
+    hh, mm = 18, 0
+    m = re.search(r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b", text)
+    if m:
+        hh = int(m.group(1)) % 12 + (12 if m.group(3) == "pm" else 0)
+        mm = int(m.group(2) or 0)
+    return day.isoformat(), f"{hh:02d}:{mm:02d}"
+
+
+def _pick_service(need: str, services: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, str | None]:
+    """Keyword-match the need against the shop's own service list; returns (service, variant)."""
+    words = set(re.findall(r"[a-z]+", need.lower()))
+    prefs = {"gents": {"men", "mens", "man", "gents", "male"}, "ladies": {"women", "womens", "ladies", "female"},
+             "long": {"long"}, "short": {"short"}}
+    best, best_score = None, 0.0
+    for svc in services:
+        name_words = set(re.findall(r"[a-z]+", svc["name"].lower()))
+        overlap = len(words & name_words)
+        if not overlap:
+            continue
+        variant_hit = any(words & prefs.get(v["name"].lower(), {v["name"].lower()}) for v in svc.get("variants") or [])
+        # Prefer a matching variant (men -> Gents) and penalise extra qualifiers the customer never said (e.g. "kids").
+        score = overlap + (1.0 if variant_hit else 0.0) - 0.1 * len(name_words - words)
+        if score > best_score:
+            best, best_score = svc, score
+    if not best:
+        return None, None
+    variant = None
+    names = [v["name"] for v in best.get("variants") or []]
+    if names:
+        for name in names:
+            if words & prefs.get(name.lower(), {name.lower()}):
+                variant = name
+                break
+        variant = variant or names[0]
+    return best, variant
+
+
+def _planned_call(need: str, history: list[dict[str, Any]], now: datetime) -> dict[str, Any] | None:
+    """Rule-based next tool call, used only when no LLM is available. Same MCP tools, same order."""
+    done = {h["name"]: h for h in history}
+    if "list_services" not in done:
+        return {"name": "list_services", "args": {}}
+    services = (done["list_services"]["out"] or {}).get("services") or []
+    svc, variant = _pick_service(need, services)
+    if not svc:
+        return None
+    date, hhmm = _parse_when(need, now)
+    start = f"{date}T{hhmm}:00+05:30"
+    if "get_price" not in done:
+        args = {"service_id": svc["id"], "start": start}
+        if variant:
+            args["variant"] = variant
+        return {"name": "get_price", "args": args}
+    if "check_slots" not in done:
+        return {"name": "check_slots", "args": {"service_id": svc["id"], "date": date}}
+    if "request_booking" not in done:
+        slots = [s["start"] for s in (done["check_slots"]["out"] or {}).get("slots") or []]
+        if slots and start not in slots:
+            later = [s for s in slots if s >= start]
+            start = (later or slots)[0]
+        if not slots:
+            return None
+        args = {"service_id": svc["id"], "start": start}
+        if variant:
+            args["variant"] = variant
+        return {"name": "request_booking", "args": args}
+    return None
+
+
 def _mcp_rpc(client: httpx.Client, mcp_url: str, req_id: int, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
     payload: dict[str, Any] = {"jsonrpc": "2.0", "id": req_id, "method": method}
     if params is not None:
@@ -81,27 +169,25 @@ def _cached_tool_step(
 
     client = llm.get_client()
     cfg = types.GenerateContentConfig(
+        http_options=types.HttpOptions(timeout=25_000),  # never let a stalled call freeze the live demo
         tools=[types.Tool(function_declarations=declarations)],
         temperature=0.0,
         thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW),
     )
-    try:
-        response = client.models.generate_content(
-            model=model,
-            contents=contents,
-            config=cfg,
-        )
-    except Exception as exc:
-        if "503" in str(exc) or "UNAVAILABLE" in str(exc):
-            time.sleep(2.0)
-            fallback_model = settings.gemini_model_fast
-            response = client.models.generate_content(
-                model=fallback_model,
-                contents=contents,
-                config=cfg,
-            )
-        else:
-            raise
+    # Each Gemini model has its own free-tier quota, so try them in turn before giving up.
+    chain = [m for m in dict.fromkeys([model, settings.gemini_model, settings.gemini_model_fast]) if m]
+    response = None
+    last_exc: Exception | None = None
+    for candidate in chain:
+        try:
+            response = client.models.generate_content(model=candidate, contents=contents, config=cfg)
+            break
+        except Exception as exc:  # quota, overload, timeout or model mismatch: try the next model
+            last_exc = exc
+            print(f"[Caller] {candidate} unavailable: {str(exc)[:120]}")
+            time.sleep(0.5)
+    if response is None:
+        raise LLMUnavailable(str(last_exc)[:200])
 
     calls: list[dict[str, Any]] = []
     if response.function_calls:
@@ -536,19 +622,31 @@ def run_caller(
         booking_result: dict[str, Any] | None = None
         req_id = 10
 
+        planner_mode = False
         for step_idx in range(8):
             step_kwargs: dict[str, Any] = {}
             if not use_cache:
                 step_kwargs["use_cache"] = False
-            step_data = _cached_tool_step(
-                model=model,
-                need=need,
-                step_idx=step_idx,
-                history_summary=json.dumps(history_trace, sort_keys=True, ensure_ascii=False),
-                declarations=declarations,
-                contents=contents,
-                **step_kwargs,
-            )
+            step_data: dict[str, Any] | None = None
+            if not planner_mode:
+                try:
+                    step_data = _cached_tool_step(
+                        model=model,
+                        need=need,
+                        step_idx=step_idx,
+                        history_summary=json.dumps(history_trace, sort_keys=True, ensure_ascii=False),
+                        declarations=declarations,
+                        contents=contents,
+                        **step_kwargs,
+                    )
+                except LLMUnavailable as exc:
+                    planner_mode = True
+                    note = "Gemini quota exhausted; continuing with the rule-based planner (same MCP tools)."
+                    print(f"[Caller] {note} ({exc})")
+                    _emit(event_cb, {"type": "planner_fallback", "message": note})
+            if planner_mode:
+                nxt = _planned_call(need, history_trace, datetime.now(IST))
+                step_data = {"calls": [nxt] if nxt else [], "text": "", "model_content": None}
             calls = step_data.get("calls") or []
             if not calls:
                 if step_data.get("text"):
