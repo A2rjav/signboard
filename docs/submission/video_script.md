@@ -1,6 +1,6 @@
 # Signboard — 3-Minute Demo Video Script
 
-Target runtime: **3:00** · Spoken word budget: **< 420 words** (299 spoken words).
+Target runtime: **3:00** · Spoken word budget: **< 420 words** (301 spoken words; 321 with optional fallback line).
 Sponsors named on screen while their product is active: **Gemini**, **Sandcovery**, **BoxLite**, **Wellknown**.
 
 ---
@@ -18,7 +18,7 @@ Sponsors named on screen while their product is active: **Gemini**, **Sandcovery
 
 ## Beat 2 · 0:25–0:55 — WhatsApp Photo & Owner Rules
 **On Screen:**
-- Hub Dashboard (`127.0.0.1:8800`) phone mirror (note on screen: *Phone mirror drives the same Twilio webhook engine; demo salon SHREE UNISEX SALON*).
+- Public Hub Dashboard (`https://8800-d-54786a3949576b747a504631.proxy.boxlite.ai/`) phone mirror (note on screen: *Twilio credentials are configured (`twilio_configured: true`), but the Twilio trial WhatsApp number only allows pre-approved templates for outbound messages, so the demo drives the same webhook engine through the hub's in-browser phone mirror; fictional demo salon SHREE UNISEX SALON, `is_demo=True`*).
 - Owner uploads `demo/shree_salon.png` (14 services, Indiranagar, Bengaluru).
 - **On-screen sponsor badge: `Gemini (gemini-3.5-flash)`** while `extract.py` reads the card.
 - Mirror shows: *"I read: 1) Haircut (Gents) ₹300, Ladies ₹500 ... Reply 1 to approve, or e.g. 2=200."*
@@ -29,15 +29,15 @@ Sponsors named on screen while their product is active: **Gemini**, **Sandcovery
 
 ---
 
-## Beat 3 · 0:55–1:30 — Sandcovery Staging & Caught Failure
+## Beat 3 · 0:55–1:30 — Sandcovery Staging (7/7 Gate)
 **On Screen:**
-- Timeline panel on Hub Dashboard (lower-third label: *Pre-recorded Sandcovery staging cut — `sandcovery (ec2)` trial*).
-- **On-screen sponsor badge: `Sandcovery`** while `sandcovery.py` boots `rules.py` on `ec2/2x4 -> 1x2:cheapest`.
-- Attempt 1 shows a caught failure: Beard Trim quoted `₹0` -> triggers automatic rule regeneration + an owner clarifying question.
-- Attempt 2 passes **7/7 checks** in `102.12s`: 19 exact price quotes, HTML = JSON-LD = `llms.txt` = MCP parity, prompt-injection fuzzing, and 20 parallel bookings (`2` holds, `18` `slot_full`).
+- Timeline panel on Hub Dashboard showing live Sandcovery staging (`sandcovery (ec2)`, route strategy `fastest`, sandbox boot `35.4s`).
+- **On-screen sponsor badge: `Sandcovery`** while `sandcovery.py` boots `rules.py` inside the sandbox.
+- **Attempt 1 passes 7/7 checks in `99.43s`**: `mcp_handshake_and_tools` (5 tools), `exact_service_quotes` (19 items), `surface_consistency` (HTML = JSON-LD = `llms.txt` = MCP), `closed_and_outside_hours_refused`, `edge_cases_and_safety` (6 edge cases), `parallel_slot_race` (20 parallel -> `2` holds, `18` `slot_full`, `chairs=2`), and `never_auto_confirms`.
+- Lower-third safety-net note: *If a check fails, Signboard regenerates the rules once and asks the owner.*
 
 **Voice-Over:**
-> Generated pricing code is untrusted, so we never put it straight online. Signboard boots the shop inside a Sandcovery sandbox and runs seven real MCP and HTTP checks—including cross-surface price parity, prompt-injection fuzzing, and a twenty-parallel-booking race test. When attempt one quotes zero rupees, Sandcovery catches it before customers ever see it, triggers regeneration, and passes all seven checks.
+> Generated pricing code is untrusted, so we never put it straight online. Signboard boots the shop inside a Sandcovery sandbox and runs seven real MCP and HTTP checks—including exact quotes, cross-surface price parity, prompt-injection fuzzing, and a twenty-parallel-booking race test. Attempt one passes all seven checks in 99.43 seconds—and if a check fails, Signboard regenerates the rules once and asks the owner.
 
 ---
 
@@ -57,10 +57,13 @@ Sponsors named on screen while their product is active: **Gemini**, **Sandcovery
 - **On-screen sponsor badges: `Wellknown` (discovery + receipts) & `BoxLite` (live MCP)**.
 - Terminal prints 20 Wellknown candidates, connects to `shree-unisex-salon`, calls `list_services`, `get_price` (`₹300`), `check_slots`, and `request_booking` -> `bk_1e1d4e5f01` (`pending_owner_approval`).
 - Hub phone mirror pops the alert: *"New booking request 🔔 Rohan (via SignboardCaller) · ₹300. Reply 1 to confirm, 2 to decline."*
-- Owner types `1`. Caller prints `Final booking status: confirmed (₹300)` and submits two-party Ed25519 receipt `rc_gx32b4dqu2d3` (overlay note: *Local Ed25519 signatures valid; Wellknown `/receipts/verify` shows `keysOnRecord=0` until key-registration API exists*).
+- Owner types `1`. Caller prints `Final booking status: confirmed (₹300)` and submits two-party Ed25519 receipt `rc_gx32b4dqu2d3` (overlay note: *Local Ed25519 signatures valid; Wellknown `/receipts/verify` returns `verified=false` since no key-registration endpoint exists*).
+- *(Optional planner-fallback beat)* If Gemini quota is exhausted (or 25s timeout triggers fallback), the caller switches to a rule-based planner that calls the same MCP tools in order (`list_services` -> `get_price` -> `check_slots` -> `request_booking`), logged directly in the event stream.
 
 **Voice-Over:**
 > Now a caller agent looks up Indiranagar salons on Wellknown first instead of dialing. It checks real prices and open chairs over MCP, and creates a pending hold for ₹300. It can never auto-confirm. The owner's chat buzzes, they reply `1`, and the caller confirms—logging a signed two-party receipt.
+>
+> *(Optional line)* If Gemini quota runs out, a rule-based planner takes over and calls the exact same MCP tools in order.
 
 ---
 
