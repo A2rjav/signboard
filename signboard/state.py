@@ -121,13 +121,15 @@ def staging_report_path(slug: str) -> Path:
     return get_settings().shop_dir(slug) / "staging_report.json"
 
 
-def save_staging_report(slug: str, report: StagingReport) -> Path:
-    """Persist the last StagingReport for a shop atomically."""
-    path = staging_report_path(slug)
+def staging_history_path(slug: str) -> Path:
+    """Return the path to data/shops/<slug>/staging_history.json."""
+    return get_settings().shop_dir(slug) / "staging_history.json"
+
+
+def _atomic_write_text(path: Path, payload: str, prefix: str = ".tmp_") -> Path:
     path.parent.mkdir(parents=True, exist_ok=True)
-    payload = report.model_dump_json(indent=2)
     with _LOCK:
-        fd, tmp_name = tempfile.mkstemp(prefix=".report_", suffix=".tmp", dir=str(path.parent))
+        fd, tmp_name = tempfile.mkstemp(prefix=prefix, suffix=".tmp", dir=str(path.parent))
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
                 f.write(payload)
@@ -141,13 +143,56 @@ def save_staging_report(slug: str, report: StagingReport) -> Path:
     return path
 
 
+def load_staging_history(slug: str) -> list[dict[str, Any]]:
+    """Load all persisted staging attempts for a shop."""
+    path = staging_history_path(slug)
+    if not path.is_file():
+        return []
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return [x for x in data if isinstance(x, dict)] if isinstance(data, list) else []
+    except (OSError, json.JSONDecodeError):
+        return []
+
+
+def append_staging_attempts(slug: str, new_attempts: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Append staging attempts to data/shops/<slug>/staging_history.json with sequential attempt numbers."""
+    with _LOCK:
+        history = load_staging_history(slug)
+        next_num = (max((int(a.get("attempt") or 0) for a in history), default=0)) + 1
+        for raw in new_attempts:
+            entry = dict(raw)
+            entry["attempt"] = next_num
+            next_num += 1
+            history.append(entry)
+        _atomic_write_text(
+            staging_history_path(slug),
+            json.dumps(history, indent=2, ensure_ascii=False),
+            prefix=".history_",
+        )
+        return history
+
+
+def save_staging_report(slug: str, report: StagingReport) -> Path:
+    """Persist the latest StagingReport for a shop atomically."""
+    return _atomic_write_text(
+        staging_report_path(slug),
+        report.model_dump_json(indent=2),
+        prefix=".report_",
+    )
+
+
 def load_staging_report(slug: str) -> StagingReport | None:
-    """Load the persisted StagingReport for a shop if present."""
+    """Load the persisted StagingReport for a shop, merging full attempt history if present."""
     path = staging_report_path(slug)
     if not path.is_file():
         return None
     try:
-        return StagingReport.model_validate_json(path.read_text(encoding="utf-8"))
+        report = StagingReport.model_validate_json(path.read_text(encoding="utf-8"))
+        history = load_staging_history(slug)
+        if history:
+            report = report.model_copy(update={"attempts": history})
+        return report
     except Exception:
         return None
 

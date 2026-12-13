@@ -439,6 +439,27 @@ def verify_box_gemini_secret(box_id: str, model: str = "gemini-3.5-flash-lite") 
     return ok, detail
 
 
+def verify_box_sandcovery_secret(box_id: str) -> tuple[bool, str]:
+    """Run one live Sandcovery /api/v1/estimates call inside box_id without printing keys."""
+    script = (
+        "import os\n"
+        "from signboard.staging import sandcovery\n"
+        "k = os.environ.get('SANDCOVERY_API_KEY', '')\n"
+        "is_placeholder = k.startswith('<BOXLITE_SECRET:')\n"
+        "try:\n"
+        "    est = sandcovery.estimate_cost(k, {'slug': 'sandcovery/1x2:cheapest', 'os': 'linux', 'ports': [8801], 'ttl_seconds': 120})\n"
+        "    cnt = len(est.get('data') or [])\n"
+        "    print('VERIFY_OK', 'placeholder=' + str(is_placeholder), 'candidates=' + str(cnt))\n"
+        "except Exception as e:\n"
+        "    print('VERIFY_ERR', type(e).__name__, str(e)[:240])\n"
+        "    raise SystemExit(1)\n"
+    )
+    res = exec(box_id, ["python3", "-c", script], timeout_s=45.0)
+    ok = res.get("exit_code") == 0
+    detail = f"exit_code={res.get('exit_code')} state={res.get('state') or res.get('status')}"
+    return ok, detail
+
+
 def ensure_hub_box(
     *,
     create: bool | None = None,
@@ -447,6 +468,8 @@ def ensure_hub_box(
     runtime_url: str | None = None,
     force_update: bool | None = None,
     use_placeholder_secret: bool = True,
+    use_placeholder_secret_sandcovery: bool = True,
+    recreate: bool = False,
 ) -> dict[str, Any]:
     """Ensure the `signboard-hub` box (auto_stop=0), deploy hub app + secrets, and store HUB_PUBLIC_URL."""
     from signboard.state import load_state, update_state
@@ -462,13 +485,20 @@ def ensure_hub_box(
             "reason": "Hub running locally (set DEPLOY_HUB_BOX=1 to provision signboard-hub box)",
         }
 
+    if recreate:
+        api_key = _require_api_key()
+        for existing in _list_boxes(api_key):
+            if existing.get("name") == "signboard-hub":
+                remove_box(_box_id_from(existing), force=True)
+
     settings = get_settings()
     token = runtime_token or os.environ.get("RUNTIME_TOKEN") or settings.runtime_token
     admin_token = os.environ.get("ADMIN_TOKEN") or token
+    cur_state = load_state()
     rt_url = (
         runtime_url
         or os.environ.get("RUNTIME_PUBLIC_URL")
-        or load_state().get("RUNTIME_PUBLIC_URL")
+        or cur_state.get("RUNTIME_PUBLIC_URL")
         or settings.runtime_url
     ).strip().rstrip("/")
     should_update = (
@@ -478,12 +508,16 @@ def ensure_hub_box(
     )
 
     real_gemini_key = (os.environ.get("GEMINI_API_KEY") or settings.gemini_api_key).strip()
+    real_sandcovery_key = (
+        os.environ.get("SANDCOVERY_API_KEY")
+        or ((cur_state.get("sandcovery") or {}).get("api_key") or "")
+    ).strip()
     box_env: dict[str, str] = {
         "PYTHONPATH": "/app",
         "SIGNBOARD_DATA_DIR": "/app/data",
         "SIGNBOARD_SEED_DEMO": "1",
         "DEPLOY": "boxlite",
-        "STAGING": os.environ.get("HUB_STAGING", "local"),
+        "STAGING": os.environ.get("HUB_STAGING", "sandcovery"),
         "RUNTIME_TOKEN": token,
         "ADMIN_TOKEN": admin_token,
         "RUNTIME_PUBLIC_URL": rt_url,
@@ -499,29 +533,46 @@ def ensure_hub_box(
         if val:
             box_env[k] = val
 
-    secrets_cfg: list[dict[str, Any]] | None = None
+    secrets_cfg: list[dict[str, Any]] = []
     secret_mode = "plain_env"
+    sandcovery_secret_mode = "none"
     if real_gemini_key:
         if use_placeholder_secret:
             box_env["GEMINI_API_KEY"] = "<BOXLITE_SECRET:gemini>"
-            secrets_cfg = [
+            secrets_cfg.append(
                 {
                     "name": "gemini",
                     "value": real_gemini_key,
                     "hosts": ["generativelanguage.googleapis.com"],
                     "headers": {"x-goog-api-key": "{value}"},
                 }
-            ]
+            )
             secret_mode = "boxlite_placeholder"
         else:
             box_env["GEMINI_API_KEY"] = real_gemini_key
+
+    if real_sandcovery_key:
+        if use_placeholder_secret and use_placeholder_secret_sandcovery:
+            box_env["SANDCOVERY_API_KEY"] = "<BOXLITE_SECRET:sandcovery>"
+            secrets_cfg.append(
+                {
+                    "name": "sandcovery",
+                    "value": real_sandcovery_key,
+                    "hosts": ["www.sandcovery.com"],
+                    "headers": {"Authorization": "Bearer {value}"},
+                }
+            )
+            sandcovery_secret_mode = "boxlite_placeholder"
+        else:
+            box_env["SANDCOVERY_API_KEY"] = real_sandcovery_key
+            sandcovery_secret_mode = "plain_env"
 
     info = ensure_box(
         "signboard-hub",
         image=DEFAULT_IMAGE,
         auto_stop_minutes=0,
         env=box_env,
-        secrets=secrets_cfg,
+        secrets=secrets_cfg or None,
     )
     box_id = _box_id_from(info)
 
@@ -596,6 +647,7 @@ def ensure_hub_box(
                 "hub_public_url": url,
                 "auto_stop": info.get("auto_stop", 0),
                 "gemini_secret_mode": secret_mode,
+                "sandcovery_secret_mode": sandcovery_secret_mode,
             },
         }
     )
@@ -607,6 +659,7 @@ def ensure_hub_box(
         "public_url": url,
         "runtime_url": rt_url,
         "secret_mode": secret_mode,
+        "sandcovery_secret_mode": sandcovery_secret_mode,
     }
 
 

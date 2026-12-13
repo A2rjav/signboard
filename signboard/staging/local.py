@@ -9,6 +9,7 @@ import sys
 import tempfile
 import time
 from pathlib import Path
+from typing import Any, Callable
 
 import httpx
 
@@ -22,7 +23,12 @@ def _free_port() -> int:
         return s.getsockname()[1]
 
 
-def run_local_staging(spec: ShopSpec, rules_source: str) -> StagingReport:
+def run_local_staging(
+    spec: ShopSpec,
+    rules_source: str,
+    *,
+    progress_cb: Callable[[dict[str, Any]], None] | None = None,
+) -> StagingReport:
     """Start runtime in an isolated subprocess on a free port, run contract suite, and clean up."""
     port = _free_port()
     base_url = f"http://127.0.0.1:{port}"
@@ -90,6 +96,7 @@ def run_local_staging(spec: ShopSpec, rules_source: str) -> StagingReport:
                 provider="local",
                 route={"url": base_url, "port": port},
                 estimate={"cost_usd": 0.0},
+                progress_cb=progress_cb,
             )
         finally:
             proc.terminate()

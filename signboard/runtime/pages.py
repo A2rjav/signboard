@@ -159,6 +159,7 @@ def render_booking_page(
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>{html.escape(spec.name)} — Book Online</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <script type="application/ld+json">
 {json_ld_str}
   </script>

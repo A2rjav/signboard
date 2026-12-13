@@ -6,6 +6,7 @@ import hashlib
 import io
 import json
 import logging
+import time
 from pathlib import Path
 from typing import Any, TypeVar, overload
 
@@ -82,11 +83,41 @@ def _call_gemini(
         response_schema=schema,
         thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW),
     )
-    response = client.models.generate_content(
-        model=model,
-        contents=contents,
-        config=config,
-    )
+    settings = get_settings()
+    candidates = [model]
+    if settings.gemini_model_fast and settings.gemini_model_fast != model:
+        candidates.append(settings.gemini_model_fast)
+
+    last_exc: Exception | None = None
+    response = None
+    for idx, candidate in enumerate(candidates):
+        for attempt in range(2):
+            try:
+                response = client.models.generate_content(
+                    model=candidate,
+                    contents=contents,
+                    config=config,
+                )
+                break
+            except Exception as exc:
+                last_exc = exc
+                err_str = str(exc)
+                if "503" in err_str or "UNAVAILABLE" in err_str or "429" in err_str:
+                    logger.warning(
+                        "Gemini transient error on %s (attempt %d): %s",
+                        candidate,
+                        attempt + 1,
+                        err_str[:160],
+                    )
+                    time.sleep(1.5 * (attempt + 1))
+                    continue
+                raise
+        if response is not None:
+            break
+    if response is None:
+        assert last_exc is not None
+        raise last_exc
+
     text = response.text
     if not text:
         raise RuntimeError(f"Gemini returned empty response for model {model}")

@@ -1,0 +1,40 @@
+flowchart LR
+    Owner["Shop Owner\nWhatsApp / Browser Phone Mirror"] -->|"1. Rate-card photo & rules\n6. Reply '1' to confirm"| Hub
+
+    subgraph CP["Control-Plane Hub (signboard/hub/app.py · port 8800, local)"]
+        Hub["Conversation Engine\n& Pipeline Orchestrator"]
+        Gemini["Gemini 3.5 Flash\n(extract.py + rules_gen.py\nSHA-256 disk cache)"]
+        AST["AST Safety Gate\n(datetime & math only)"]
+        Hub --> Gemini --> AST
+    end
+
+    AST -->|"2. Boot untrusted rules.py\n& template server"| SC
+
+    subgraph SC["Sandcovery Staging (ec2/2x4 -> 1x2:cheapest)"]
+        Suite["7-Check MCP/HTTP Contract Suite\n102.12s · 7/7 passed\n(quotes, surface parity, fuzz,\n20-parallel slot race)"]
+    end
+
+    Suite -->|"Failures -> 1 auto-regen\n& owner questions"| Hub
+    Hub -->|"3. PUT /internal/shops/{slug}\n(0 Hub/LLM/Twilio secrets)"| RT
+
+    subgraph BL["BoxLite Cloud Runtime (box wvlfjmrWADrq · auto_stop=0)"]
+        RT["Multi-Tenant FastAPI Runtime\n(signboard/runtime/app.py · port 8801)"]
+        Worker["rules_worker.py\n(empty-env subprocess, 3s timeout)"]
+        DB["SQLite Store\n(BEGIN IMMEDIATE slot holds)"]
+        Endpoints["Surfaces:\n/s/{slug} (HTML + JSON-LD)\n/s/{slug}/llms.txt\n/.well-known/agent-card.json\n/s/{slug}/mcp (2025-06-18)"]
+        RT --> Worker
+        RT --> DB
+        RT --> Endpoints
+    end
+
+    Hub <-->|"Poll pending bookings (2s)\nPOST /internal/bookings/{id}/decision"| RT
+    Hub -->|"4. POST /submit (manifest)\n+ well_known_file claim"| WK
+
+    subgraph WK["Wellknown (wellknown.network/api/v1)"]
+        Index["Agent Index: ag_3aduuu33ppjz\nClaim: cl_capnbhx3bdjz (live, p50=116ms)\n5 MCP tools observed"]
+        Receipts["POST /receipts -> rc_gx32b4dqu2d3\n(local Ed25519 valid; verify keysOnRecord=0)"]
+    end
+
+    Caller["Caller Agent (caller_agent.py)"] -->|"5a. POST /resolve & GET /search"| Index
+    Caller -->|"5b. list_services, get_price,\ncheck_slots, request_booking"| Endpoints
+    Caller -->|"7. Two-party Ed25519 receipt"| Receipts

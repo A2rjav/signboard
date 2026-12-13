@@ -94,6 +94,7 @@ class StagingReport(BaseModel):
     estimate: dict[str, Any] | None = None
     attempts: list[dict[str, Any]] = Field(default_factory=list)
     duration_s: float = 0.0
+    fallback_reason: str | None = None
     checks: list[CheckResult] = Field(default_factory=list)
     failures: list[str] = Field(default_factory=list)
     owner_questions: list[str] = Field(default_factory=list)

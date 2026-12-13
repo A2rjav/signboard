@@ -133,6 +133,7 @@ def run_suite(
     route: dict[str, Any] | None = None,
     estimate: dict[str, Any] | None = None,
     headers: dict[str, str] | None = None,
+    progress_cb: Any | None = None,
 ) -> StagingReport:
     """Run all 7 contract checks against a running shop runtime."""
     started = time.perf_counter()
@@ -150,6 +151,21 @@ def run_suite(
         checks.append(CheckResult(name=name, passed=passed, detail=detail))
         if not passed:
             failures.append(f"{name}: {detail}")
+        if progress_cb is not None:
+            try:
+                progress_cb(
+                    {
+                        "step": "check",
+                        "check": name,
+                        "passed": passed,
+                        "detail": detail,
+                        "index": len(checks),
+                        "total": 7,
+                        "message": f"Check {len(checks)}/7: {name} ({'✓' if passed else '✗'}) — {detail}",
+                    }
+                )
+            except Exception:
+                pass
 
     with httpx.Client(timeout=15.0, headers=headers) as client:
         # 1. MCP handshake + tools/list + valid JSON Schema

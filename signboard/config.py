@@ -10,6 +10,16 @@ from dotenv import load_dotenv
 
 PROJECT_ROOT = Path(__file__).resolve().parent.parent
 
+FAVICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect width="64" height="64" rx="14" fill="#58111c"/>
+  <path d="M18 14h28M22 14v7M42 14v7" stroke="#d9b45f" stroke-width="3.5" stroke-linecap="round"/>
+  <rect x="10" y="21" width="44" height="31" rx="6" fill="#fff7e6" stroke="#b88422" stroke-width="3"/>
+  <rect x="16" y="27" width="32" height="5" rx="2.5" fill="#7a1c2a"/>
+  <rect x="16" y="36" width="22" height="4" rx="2" fill="#b88422"/>
+  <rect x="16" y="43" width="27" height="3.5" rx="1.75" fill="#6f6259"/>
+</svg>
+"""
+
 
 def _load_env() -> None:
     env_path = PROJECT_ROOT / ".env"

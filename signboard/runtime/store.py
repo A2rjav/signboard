@@ -574,3 +574,28 @@ class RuntimeStore:
                 raise
             finally:
                 conn.close()
+
+    def delete_shop(self, slug: str) -> bool:
+        """Delete a shop, its services, bookings, slot holds, and local directory."""
+        import shutil
+
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                cur = conn.execute("DELETE FROM shops WHERE slug = ?", (slug,))
+                conn.execute("DELETE FROM services WHERE shop_slug = ?", (slug,))
+                conn.execute("DELETE FROM bookings WHERE shop_slug = ?", (slug,))
+                conn.execute("DELETE FROM slot_holds WHERE shop_slug = ?", (slug,))
+                conn.execute("COMMIT")
+                deleted = int(cur.rowcount or 0) > 0
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+            finally:
+                conn.close()
+        shop_dir = self.shops_dir / slug
+        if shop_dir.is_dir():
+            shutil.rmtree(shop_dir, ignore_errors=True)
+            deleted = True
+        return deleted

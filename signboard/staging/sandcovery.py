@@ -410,9 +410,10 @@ def run_in_sandbox(
     bundle_dir: Path,
     start_cmd: list[str],
     port: int,
-    suite: Callable[[str], Any],
+    suite: Callable[..., Any],
     *,
     start_env: dict[str, str] | None = None,
+    progress_cb: Callable[[dict[str, Any]], None] | None = None,
 ) -> dict[str, Any]:
     """Stage bundle_dir in a Sandcovery sandbox, run suite(preview_url), and always destroy.
 
@@ -420,10 +421,18 @@ def run_in_sandbox(
         dict with keys: ``provider``, ``route``, ``estimate``, ``attempts``,
         ``preview_url``, ``suite_result``, ``timings``.
     """
+    def _emit(payload: dict[str, Any]) -> None:
+        if progress_cb is not None:
+            try:
+                progress_cb(payload)
+            except Exception:
+                pass
+
     api_key = _require_api_key()
     timings: dict[str, float] = {}
     t_total = time.monotonic()
 
+    _emit({"step": "creating_sandbox", "message": "Creating Sandcovery sandbox..."})
     t0 = time.monotonic()
     route_full = preview_route(os_name="linux", route="fastest", size="2x4")
     timings["route_preview_s"] = round(time.monotonic() - t0, 3)
@@ -502,7 +511,17 @@ def run_in_sandbox(
         timings["create_s"] = round(time.monotonic() - t0, 3)
         provider = sbx.get("provider")
         attempts = sbx.get("attempts") or []
+        _emit(
+            {
+                "step": "provider",
+                "provider": f"sandcovery ({provider})" if provider and not str(provider).startswith("sandcovery") else (provider or "sandcovery"),
+                "sandbox_id": sandbox_id,
+                "route_slug": route_summary.get("slug"),
+                "message": f"Sandbox ready on provider: {provider or 'sandcovery'} ({route_summary.get('slug') or 'default'})",
+            }
+        )
 
+        _emit({"step": "installing", "message": "Uploading runtime bundle and installing dependencies..."})
         t0 = time.monotonic()
         archive = _pack_directory_tgz(Path(bundle_dir))
         upload_bytes(api_key, sandbox_id, "/tmp/bundle.tar.gz", archive)
@@ -543,6 +562,7 @@ def run_in_sandbox(
                     f"{pip_res.get('stderr') or pip_res.get('stdout')}"
                 )
 
+        _emit({"step": "starting_runtime", "message": "Starting shop runtime & waiting for preview URL..."})
         t0 = time.monotonic()
         cmd_str = f"{shlex.join(start_cmd)} > /tmp/server.log 2>&1"
         exec_detached(api_key, sandbox_id, cmd_str, cwd="/workspace", env=start_env)
@@ -652,7 +672,13 @@ def _build_staging_bundle(dest_dir: Path, spec: ShopSpec, rules_source: str) -> 
     return rules_file
 
 
-def run_sandcovery_staging(spec: ShopSpec, rules_source: str, port: int = 8801) -> StagingReport:
+def run_sandcovery_staging(
+    spec: ShopSpec,
+    rules_source: str,
+    port: int = 8801,
+    *,
+    progress_cb: Callable[[dict[str, Any]], None] | None = None,
+) -> StagingReport:
     """Stage the runtime + shop bundle in a Sandcovery sandbox, run suite.py, and always destroy."""
     token = f"sc-stage-{uuid.uuid4().hex[:12]}"
     t0 = time.perf_counter()
@@ -698,6 +724,7 @@ def run_sandcovery_staging(spec: ShopSpec, rules_source: str, port: int = 8801) 
                 rules_path=local_rules_path,
                 provider="sandcovery",
                 headers=headers,
+                progress_cb=progress_cb,
             )
 
         start_cmd = [
@@ -716,6 +743,7 @@ def run_sandcovery_staging(spec: ShopSpec, rules_source: str, port: int = 8801) 
                 "SIGNBOARD_DATA_DIR": "/tmp/signboard_data",
                 "RUNTIME_TOKEN": token,
             },
+            progress_cb=progress_cb,
         )
 
     report: StagingReport = res["suite_result"]

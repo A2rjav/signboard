@@ -10,7 +10,7 @@ from fastapi import FastAPI, Form, Header, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 
-from signboard.config import get_settings
+from signboard.config import FAVICON_SVG, get_settings
 from signboard.models import ShopSpec
 from signboard.rules_gen import UnsafeRulesError, validate_rules_ast
 from signboard.runtime import notify, rules_worker
@@ -75,6 +75,11 @@ def create_runtime_app(
     @app.get("/health")
     def health() -> dict[str, str]:
         return {"status": "ok"}
+
+    @app.get("/favicon.svg")
+    @app.get("/favicon.ico")
+    def favicon() -> Response:
+        return Response(content=FAVICON_SVG, media_type="image/svg+xml")
 
     @app.get("/.well-known/agent-card.json")
     def directory_agent_card(request: Request) -> JSONResponse:
@@ -258,6 +263,15 @@ def create_runtime_app(
             wellknown_id=bundle.wellknown_id,
         )
         return {"ok": True, **res}
+
+    @app.delete("/internal/shops/{slug}")
+    def internal_delete_shop(
+        slug: str,
+        x_runtime_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _verify_token(x_runtime_token)
+        deleted = store.delete_shop(slug)
+        return {"ok": True, "slug": slug, "deleted": deleted}
 
     @app.post("/internal/bookings/{booking_id}/decision")
     def internal_booking_decision(

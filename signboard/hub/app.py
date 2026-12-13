@@ -15,11 +15,11 @@ from pathlib import Path
 from typing import Any, Callable
 
 import httpx
-from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadFile
+from fastapi import FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
 
 from signboard import caller_agent, state
-from signboard.config import PROJECT_ROOT, get_settings
+from signboard.config import FAVICON_SVG, PROJECT_ROOT, get_settings
 from signboard.hub.conversation import ConversationEngine
 from signboard.hub.whatsapp import HubEventBus
 from signboard.models import ShopSpec, StagingReport
@@ -42,6 +42,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>Signboard Owner Hub — Live Demo</title>
+  <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <style>
     :root {
       --bg: #faf5eb;
@@ -445,6 +446,37 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       font-size: 0.8rem;
     }
     .list-box b { display: block; color: var(--red-dark); margin-bottom: 3px; }
+    .attempts-timeline {
+      margin: 6px 0 8px;
+      padding: 7px 10px;
+      border-radius: 8px;
+      background: #fff8eb;
+      border: 1px solid var(--brass-border);
+      font-size: 0.82rem;
+      line-height: 1.4;
+    }
+    .attempts-timeline .tl-label { font-weight: 700; color: var(--red-dark); margin-right: 4px; }
+    .fallback-banner {
+      margin: 6px 0 8px;
+      padding: 6px 10px;
+      border-radius: 8px;
+      background: #fff3cd;
+      border: 1px solid #d97706;
+      color: #78350f;
+      font-size: 0.81rem;
+      font-weight: 600;
+    }
+    .progress-stream {
+      border: 1.5px solid var(--brass);
+      background: #1d1614;
+      color: #f8efe0;
+      border-radius: 10px;
+      padding: 10px 12px;
+      margin-bottom: 10px;
+      font-size: 0.81rem;
+    }
+    .progress-stream .stage-title { color: #f7d996; }
+    .progress-step { margin: 2px 0; }
     .booking-card {
       border: 1px solid var(--border);
       border-radius: 10px;
@@ -627,9 +659,38 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       return `<div class="list-box"><b>${esc(title)} (${arr.length})</b>${lis}</div>`;
     }
 
+    function formatAttemptsTimeline(s) {
+      const attempts = Array.isArray(s.attempts) ? s.attempts : [];
+      if (!attempts.length) {
+        const total = (s.checks || []).length || 7;
+        const passed = (s.checks || []).filter(c => c.passed).length;
+        return `Attempt 1: ${passed}/${total} ${passed === total ? '✓' : '✗'}`;
+      }
+      const parts = attempts.map((a, idx) => {
+        const num = a.attempt ?? (idx + 1);
+        const total = a.checks_total ?? ((s.checks || []).length || 7);
+        const fList = Array.isArray(a.failures) ? a.failures : [];
+        const passedCnt = a.checks_passed ?? (a.passed ? total : Math.max(0, total - fList.length));
+        if (a.passed) {
+          const fb = a.fallback_reason ? ` (fallback: local)` : '';
+          return `Attempt ${num}: ${passedCnt}/${total} ✓${fb}`;
+        }
+        const fCount = fList.length || 1;
+        const shortErr = fList[0] ? String(fList[0]).slice(0, 70) : 'check failed';
+        let txt = `Attempt ${num}: ${fCount} failure${fCount === 1 ? '' : 's'} (${shortErr})`;
+        const nextAttempt = attempts[idx + 1];
+        if (nextAttempt && (nextAttempt.regenerated || nextAttempt.rules_file)) {
+          txt += ', rules regenerated';
+        }
+        return txt;
+      });
+      return parts.join(' → ');
+    }
+
     function renderPipeline(p) {
       const stages = p.stages || {};
       const order = [
+        ['staging_progress', 'Live Staging Progress'],
         ['staging', 'Sandcovery Staging Contract Suite'],
         ['boxlite', 'Deploy Runtime (BoxLite)'],
         ['promoted', 'Promoted Runtime'],
@@ -642,7 +703,17 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       for (const [key, label] of order) {
         const s = stages[key];
         if (!s) continue;
-        if (key === 'staging') {
+        if (key === 'staging_progress') {
+          if (s.status !== 'running' && stages.staging) continue;
+          const evts = (s.events || []).map(e =>
+            `<div class="progress-step">• <code>${esc(e.step || 'step')}</code> ${esc(e.message || '')}</div>`
+          ).join('');
+          html += `
+            <div class="progress-stream">
+              <div class="stage-title">${esc(label)} · ${esc(s.status || 'running')}</div>
+              ${evts || '<div>Starting staging...</div>'}
+            </div>`;
+        } else if (key === 'staging') {
           const checks = (s.checks || []).map(c =>
             `<div class="chk-row ${c.passed ? 'chk-pass' : 'chk-fail'}">${c.passed ? '✓' : '✗'} <b>${esc(c.name)}</b> — ${esc(c.detail)}</div>`
           ).join('');
@@ -659,6 +730,16 @@ DASHBOARD_HTML = """<!DOCTYPE html>
           const attemptsList = s.attempts || [];
           const sbAttempts = attemptsList.flatMap(a => a.sandbox_attempts || []);
           const attemptsStr = `${attemptsList.length || 1}` + (sbAttempts.length ? ` (sandbox attempts: ${sbAttempts.length})` : '');
+          const timelineStr = formatAttemptsTimeline(s);
+          const hasFailure = attemptsList.some(a => !a.passed);
+          const gapCount = (s.demand_gaps || []).length;
+          const qCount = (s.owner_questions || []).length;
+          const summarySuffix = !hasFailure
+            ? ` · ${gapCount} demand gap${gapCount === 1 ? '' : 's'}, ${qCount} owner question${qCount === 1 ? '' : 's'}`
+            : '';
+          const fbBanner = s.fallback_reason
+            ? `<div class="fallback-banner">fallback: local (${esc(s.fallback_reason)})</div>`
+            : '';
           const listsHtml = `
             <div class="lists-grid">
               ${renderListBox('Failures', s.failures)}
@@ -668,6 +749,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
           html += `
             <div id="sandcovery-report" class="stage staging-card">
               <div class="stage-title">${esc(label)} · ${esc(s.provider)}</div>
+              ${fbBanner}
               <div class="meta-grid">
                 <span><b>Provider:</b> <code>${esc(s.provider)}</code></span>
                 <span><b>Route:</b> <code>${esc(routeStr)}</code></span>
@@ -675,6 +757,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                 <span><b>Attempts:</b> <code>${esc(attemptsStr)}</code></span>
                 <span><b>Duration:</b> <code>${esc(s.duration_s ?? 0)}s</code></span>
               </div>
+              <div class="attempts-timeline"><span class="tl-label">History:</span> ${esc(timelineStr)}${esc(summarySuffix)}</div>
               <div>${checks}</div>
               ${listsHtml}
             </div>`;
@@ -1059,6 +1142,7 @@ def create_hub_app(
         staging_mode = os.environ.get("STAGING", "local").strip().lower()
         staging_provider = stg.get("provider") or (persisted.provider if persisted else staging_mode)
         staging_duration_s = stg.get("duration_s") or (persisted.duration_s if persisted else None)
+        staging_fallback_reason = stg.get("fallback_reason") or (persisted.fallback_reason if persisted else None)
 
         rt_url = (
             os.environ.get("RUNTIME_PUBLIC_URL")
@@ -1095,6 +1179,7 @@ def create_hub_app(
             "staging_mode": staging_mode,
             "staging_provider": staging_provider,
             "staging_duration_s": staging_duration_s,
+            "staging_fallback_reason": staging_fallback_reason,
             "runtime_url": rt_url,
             "hub_url": hub_pub,
             "wellknown": {
@@ -1116,6 +1201,11 @@ def create_hub_app(
     @app.get("/", response_class=HTMLResponse)
     def dashboard() -> HTMLResponse:
         return HTMLResponse(DASHBOARD_HTML)
+
+    @app.get("/favicon.svg")
+    @app.get("/favicon.ico")
+    def favicon() -> Response:
+        return Response(content=FAVICON_SVG, media_type="image/svg+xml")
 
     @app.get("/demo/shree_salon.png")
     def demo_price_list_image() -> FileResponse:
@@ -1153,6 +1243,7 @@ def create_hub_app(
         owner_id: str = Form("demo-owner"),
         text: str = Form(""),
         is_demo: bool = Form(False),
+        shop_slug: str = Form(""),
         file: UploadFile | None = File(default=None),
     ) -> dict[str, Any]:
         image_bytes: bytes | None = None
@@ -1160,12 +1251,14 @@ def create_hub_app(
         if file is not None and file.filename:
             image_bytes = await file.read()
             media_label = file.filename
-        result = engine.handle_message(
+        result = await asyncio.to_thread(
+            engine.handle_message,
             owner_id=owner_id,
             text=text,
             image_bytes=image_bytes,
             media_label=media_label,
             is_demo=is_demo,
+            slug_override=shop_slug.strip() or None,
         )
         return {"ok": True, **result}
 
@@ -1272,12 +1365,11 @@ def create_hub_app(
 
         return StreamingResponse(_stream(), media_type="text/event-stream")
 
-    @app.post("/api/demo/reset")
-    def demo_reset(
-        x_admin_token: str | None = Header(default=None),
-        x_runtime_token: str | None = Header(default=None),
-        authorization: str | None = Header(default=None),
-    ) -> dict[str, Any]:
+    def _verify_admin_token(
+        x_admin_token: str | None,
+        x_runtime_token: str | None,
+        authorization: str | None,
+    ) -> None:
         expected = (
             os.environ.get("ADMIN_TOKEN")
             or os.environ.get("RUNTIME_TOKEN")
@@ -1288,7 +1380,25 @@ def create_hub_app(
             provided = authorization[7:].strip()
         if not provided or not expected or not hmac.compare_digest(provided, expected):
             raise HTTPException(status_code=401, detail="Invalid or missing admin token")
+
+    @app.post("/api/demo/reset")
+    def demo_reset(
+        x_admin_token: str | None = Header(default=None),
+        x_runtime_token: str | None = Header(default=None),
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _verify_admin_token(x_admin_token, x_runtime_token, authorization)
         return engine.reset_demo_shop(sync_runtime=True)
+
+    @app.delete("/api/shops/{slug}")
+    def delete_shop(
+        slug: str,
+        x_admin_token: str | None = Header(default=None),
+        x_runtime_token: str | None = Header(default=None),
+        authorization: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _verify_admin_token(x_admin_token, x_runtime_token, authorization)
+        return engine.delete_shop(slug, sync_runtime=True)
 
     @app.post("/twilio/whatsapp", response_class=PlainTextResponse)
     async def twilio_whatsapp(request: Request) -> PlainTextResponse:
@@ -1315,7 +1425,8 @@ def create_hub_app(
                 resp = await client.get(media_url0, auth=auth)
                 resp.raise_for_status()
                 image_bytes = resp.content
-        engine.handle_message(
+        await asyncio.to_thread(
+            engine.handle_message,
             owner_id=from_num,
             text=body,
             image_bytes=image_bytes,

@@ -249,6 +249,7 @@ class ConversationEngine:
         image_bytes: bytes | None = None,
         media_label: str | None = None,
         is_demo: bool = False,
+        slug_override: str | None = None,
     ) -> dict[str, Any]:
         """Process an inbound owner message (text and/or image) and return replies + state."""
         clean_text = (text or "").strip()
@@ -263,8 +264,13 @@ class ConversationEngine:
 
         if image_bytes is not None:
             spec = extract.extract_shop_spec(image_bytes)
+            updates: dict[str, Any] = {}
             if is_demo and not spec.is_demo:
-                spec = spec.model_copy(update={"is_demo": True})
+                updates["is_demo"] = True
+            if slug_override and slug_override.strip():
+                updates["slug"] = slug_override.strip()
+            if updates:
+                spec = spec.model_copy(update=updates)
             sess.spec = spec
             sess.owner_rules_text = spec.owner_rules_text or ""
             sess.state = "confirm_reading"
@@ -645,3 +651,56 @@ class ConversationEngine:
                 logger.warning("Runtime reset during demo reset failed (%s): %s", rt_url, exc)
         self.bus.emit("demo_reset", {"slug": spec.slug, "runtime_synced": runtime_synced})
         return {**res, "runtime_synced": runtime_synced}
+
+    def delete_shop(self, slug: str, *, sync_runtime: bool = True) -> dict[str, Any]:
+        """Remove a shop's session, hub files, and runtime record (used to clean up test shops)."""
+        import shutil
+
+        with self._lock:
+            to_drop = [
+                oid
+                for oid, sess in self.sessions.items()
+                if sess.spec and sess.spec.slug == slug
+            ]
+            for oid in to_drop:
+                del self.sessions[oid]
+            with self.bus._lock:
+                self.bus.bookings = [b for b in self.bus.bookings if b.get("shop_slug") != slug]
+                self.bus.mirror_log = [m for m in self.bus.mirror_log if m.get("owner_id") not in to_drop]
+
+        shop_dir = get_settings().shops_dir / slug
+        hub_deleted = False
+        if shop_dir.is_dir():
+            shutil.rmtree(shop_dir, ignore_errors=True)
+            hub_deleted = True
+
+        runtime_deleted = False
+        rt_url = (
+            os.environ.get("RUNTIME_PUBLIC_URL")
+            or state.load_state().get("RUNTIME_PUBLIC_URL")
+            or self._rt_url()
+        ).strip().rstrip("/")
+        if sync_runtime and rt_url:
+            headers = {
+                "X-Runtime-Token": self._rt_token(),
+                "X-BoxLite-Skip-Preview-Warning": "true",
+            }
+            try:
+                resp = httpx.delete(
+                    f"{rt_url}/internal/shops/{slug}",
+                    headers=headers,
+                    timeout=10.0,
+                    follow_redirects=True,
+                )
+                resp.raise_for_status()
+                runtime_deleted = bool(resp.json().get("deleted", True))
+            except Exception as exc:
+                logger.warning("Runtime delete for %s failed (%s): %s", slug, rt_url, exc)
+
+        return {
+            "ok": True,
+            "slug": slug,
+            "hub_deleted": hub_deleted,
+            "runtime_deleted": runtime_deleted,
+            "sessions_removed": len(to_drop),
+        }

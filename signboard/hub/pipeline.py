@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import inspect
 import logging
 import os
+from datetime import datetime, timedelta, timezone
 from typing import Any, Callable
 
 import httpx
@@ -12,11 +14,12 @@ from signboard import rules_gen, state, wellknown
 from signboard.config import get_settings
 from signboard.deploy import boxlite
 from signboard.hub.whatsapp import HubEventBus
-from signboard.models import CheckResult, ShopSpec, StagingReport
+from signboard.models import ShopSpec, StagingReport
 from signboard.staging import sandcovery
 from signboard.staging.local import run_local_staging
 
 logger = logging.getLogger(__name__)
+IST = timezone(timedelta(hours=5, minutes=30))
 
 
 def _select_staging_runner(
@@ -41,66 +44,178 @@ def run_rules_and_staging(
     mode, runner = _select_staging_runner(staging_fn)
 
     rules_source = rules_gen.generate_rules(updated_spec, owner_rules_text)
+    rules_path = rules_gen.save_rules_version(updated_spec.slug, rules_source)
     if bus:
         bus.update_pipeline(
             "rules_generated",
-            {"status": "done", "attempt": 1, "spec_version": updated_spec.spec_version},
+            {
+                "status": "done",
+                "attempt": 1,
+                "spec_version": updated_spec.spec_version,
+                "rules_file": rules_path.name,
+                "regenerated": False,
+            },
         )
 
-    def _run_once(current_rules: str) -> StagingReport:
-        try:
-            return runner(updated_spec, current_rules)
-        except sandcovery.SandcoveryError as exc:
-            msg = str(exc)
-            logger.warning("Sandcovery staging failed: %s", msg)
-            return StagingReport(
-                provider="sandcovery",
-                checks=[CheckResult(name="sandcovery_sandbox", passed=False, detail=msg)],
-                failures=[msg],
+    progress_events: list[dict[str, Any]] = []
+
+    def _emit_progress(evt: dict[str, Any]) -> None:
+        item = {
+            "ts": datetime.now(IST).isoformat(),
+            **evt,
+        }
+        progress_events.append(item)
+        if bus:
+            bus.emit("staging_progress", item)
+            bus.update_pipeline(
+                "staging_progress",
+                {
+                    "status": "running",
+                    "current": item,
+                    "events": list(progress_events[-25:]),
+                },
             )
 
-    report = _run_once(rules_source)
-    attempts = [
-        {
-            "attempt": 1,
-            "passed": len(report.failures) == 0,
-            "failures": list(report.failures),
-            "duration_s": report.duration_s,
-            "sandbox_attempts": list(report.attempts),
+    def _call_runner(
+        fn: Callable[..., StagingReport],
+        current_rules: str,
+        cb: Callable[[dict[str, Any]], None],
+    ) -> StagingReport:
+        if "progress_cb" in inspect.signature(fn).parameters:
+            return fn(updated_spec, current_rules, progress_cb=cb)
+        return fn(updated_spec, current_rules)
+
+    def _run_once(current_rules: str, attempt_num: int) -> StagingReport:
+        def _progress_for_attempt(evt: dict[str, Any]) -> None:
+            _emit_progress({"attempt": attempt_num, **evt})
+
+        if mode == "custom":
+            return _call_runner(runner, current_rules, _progress_for_attempt)
+
+        if mode == "sandcovery":
+            try:
+                return _call_runner(sandcovery.run_sandcovery_staging, current_rules, _progress_for_attempt)
+            except (sandcovery.SandcoveryError, httpx.HTTPError, RuntimeError, OSError, ValueError) as exc:
+                reason = str(exc).strip() or type(exc).__name__
+                if len(reason) > 160:
+                    reason = reason[:157] + "..."
+                logger.warning("Sandcovery staging failed (%s); falling back to local staging", reason)
+                _progress_for_attempt(
+                    {
+                        "step": "fallback",
+                        "provider": f"fallback: local ({reason})",
+                        "reason": reason,
+                        "message": f"fallback: local ({reason})",
+                    }
+                )
+                local_rep = _call_runner(run_local_staging, current_rules, _progress_for_attempt)
+                return local_rep.model_copy(
+                    update={
+                        "provider": f"fallback: local ({reason})",
+                        "fallback_reason": reason,
+                    }
+                )
+
+        _progress_for_attempt(
+            {
+                "step": "creating_sandbox",
+                "provider": "local",
+                "message": "Starting local staging subprocess...",
+            }
+        )
+        return _call_runner(run_local_staging, current_rules, _progress_for_attempt)
+
+    def _build_attempt_record(
+        attempt_num: int,
+        rep: StagingReport,
+        *,
+        rules_file: str,
+        regenerated: bool = False,
+        prev_failures: list[str] | None = None,
+    ) -> dict[str, Any]:
+        checks_total = len(rep.checks)
+        checks_passed = sum(1 for c in rep.checks if c.passed)
+        rec: dict[str, Any] = {
+            "attempt": attempt_num,
+            "passed": len(rep.failures) == 0,
+            "failures": list(rep.failures),
+            "checks_passed": checks_passed,
+            "checks_total": checks_total,
+            "duration_s": rep.duration_s,
+            "provider": rep.provider,
+            "fallback_reason": rep.fallback_reason,
+            "rules_file": rules_file,
+            "regenerated": regenerated,
+            "regenerated_from_failures": list(prev_failures or []),
+            "regenerated_what": (
+                f"Regenerated {rules_file} fixing {len(prev_failures or [])} failure(s)"
+                if regenerated
+                else None
+            ),
+            "owner_questions": list(rep.owner_questions),
+            "demand_gaps": list(rep.demand_gaps),
+            "sandbox_attempts": list(rep.attempts),
+            "ts": datetime.now(IST).isoformat(),
         }
+        return rec
+
+    report = _run_once(rules_source, 1)
+    attempts = [
+        _build_attempt_record(1, report, rules_file=rules_path.name, regenerated=False)
     ]
 
-    if report.failures and (
-        mode != "sandcovery"
-        or not any(c.name == "sandcovery_sandbox" and not c.passed for c in report.checks)
-    ):
-        logger.info("Staging found %d failure(s); regenerating rules once...", len(report.failures))
+    if report.failures:
+        prev_failures = list(report.failures)
+        logger.info("Staging found %d failure(s); regenerating rules once...", len(prev_failures))
+        _emit_progress(
+            {
+                "step": "regenerating",
+                "attempt": 2,
+                "message": f"Caught {len(prev_failures)} failure(s); regenerating rules.py...",
+            }
+        )
         rules_source = rules_gen.generate_rules(
             updated_spec,
             owner_rules_text,
-            failures=report.failures,
+            failures=prev_failures,
         )
+        rules_path = rules_gen.save_rules_version(updated_spec.slug, rules_source)
         if bus:
             bus.update_pipeline(
                 "rules_generated",
-                {"status": "done", "attempt": 2, "spec_version": updated_spec.spec_version},
+                {
+                    "status": "done",
+                    "attempt": 2,
+                    "spec_version": updated_spec.spec_version,
+                    "rules_file": rules_path.name,
+                    "regenerated": True,
+                    "failures": prev_failures,
+                },
             )
-        report = _run_once(rules_source)
+        report = _run_once(rules_source, 2)
         attempts.append(
-            {
-                "attempt": 2,
-                "passed": len(report.failures) == 0,
-                "failures": list(report.failures),
-                "duration_s": report.duration_s,
-                "sandbox_attempts": list(report.attempts),
-            }
+            _build_attempt_record(
+                2,
+                report,
+                rules_file=rules_path.name,
+                regenerated=True,
+                prev_failures=prev_failures,
+            )
         )
 
-    report = report.model_copy(update={"attempts": attempts})
-    rules_gen.save_rules_version(updated_spec.slug, rules_source)
+    all_attempts = state.append_staging_attempts(updated_spec.slug, attempts)
+    report = report.model_copy(update={"attempts": all_attempts})
     state.save_staging_report(updated_spec.slug, report)
 
     if bus:
+        bus.update_pipeline(
+            "staging_progress",
+            {
+                "status": "done",
+                "current": progress_events[-1] if progress_events else None,
+                "events": list(progress_events[-25:]),
+            },
+        )
         bus.update_pipeline("staging", report.model_dump())
 
     return rules_source, report
@@ -268,9 +383,27 @@ def promote_to_runtime(
 
     if deploy_mode == "boxlite":
         try:
-            hub_box = boxlite.ensure_hub_box()
-            rt_box = boxlite.ensure_runtime_box(runtime_token=token)
-            rt_url = str(rt_box["public_url"]).rstrip("/")
+            st_data = state.load_state()
+            configured_rt = (
+                runtime_url
+                or os.environ.get("RUNTIME_PUBLIC_URL")
+                or st_data.get("RUNTIME_PUBLIC_URL")
+                or ""
+            ).strip().rstrip("/")
+            if configured_rt and not boxlite._is_local_url(configured_rt):
+                rt_url = configured_rt
+                bx_meta = st_data.get("boxlite") or {}
+                hub_box = {"skipped": True, "name": "signboard-hub"}
+                rt_box = {
+                    "box_id": bx_meta.get("runtime_box_id") or "signboard-runtime",
+                    "name": "signboard-runtime",
+                    "public_url": rt_url,
+                    "auto_stop": bx_meta.get("auto_stop", 0),
+                }
+            else:
+                hub_box = boxlite.ensure_hub_box()
+                rt_box = boxlite.ensure_runtime_box(runtime_token=token)
+                rt_url = str(rt_box["public_url"]).rstrip("/")
             public_base = rt_url
             if bus:
                 bus.update_pipeline(
