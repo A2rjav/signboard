@@ -100,35 +100,35 @@ def render_booking_page(
     json_ld_str = json.dumps(build_json_ld(spec, base_url), indent=2, ensure_ascii=False)
     closed_str = _format_closed_days(spec.hours.closed_days)
 
-    badge_html = ""
     if wellknown_status:
         badge_html = (
-            f'<span class="badge">Listed on Wellknown · {html.escape(wellknown_status)}</span>'
+            f'<span class="badge">Listed on Wellknown ({html.escape(wellknown_status)})</span>'
         )
     else:
-        badge_html = '<span class="badge badge-muted">MCP &amp; A2A Ready</span>'
+        badge_html = '<span class="badge badge-muted">Bookable by AI assistants</span>'
 
     categories: list[str] = []
-    service_rows: list[str] = []
+    grouped_rows: dict[str, list[str]] = {}
     option_items: list[str] = []
     for svc in spec.services:
         cat = (svc.category or "Services").strip() or "Services"
         if cat not in categories:
             categories.append(cat)
+            grouped_rows[cat] = []
         if svc.variants:
             for var in svc.variants:
                 label = f"{svc.name} ({var.name})"
                 val = f"{svc.id}::{var.name}"
-                service_rows.append(
+                grouped_rows[cat].append(
                     f'<li class="svc-item" data-service-id="{html.escape(svc.id)}" '
                     f'data-variant="{html.escape(var.name)}" data-price="{var.price_inr}" '
                     f'data-category="{html.escape(cat)}" data-choice="{html.escape(val)}" '
                     f'tabindex="0" role="button" aria-label="Select {html.escape(label)} ₹{var.price_inr}">'
-                    f'<div class="svc-main">'
+                    f'<span class="svc-main">'
                     f'<span class="svc-name">{html.escape(label)}</span>'
-                    f'<span class="svc-cat-tag">{html.escape(cat)}</span>'
-                    f'</div>'
                     f'<span class="svc-meta">{svc.duration_min} min</span>'
+                    f"</span>"
+                    f'<span class="svc-leader" aria-hidden="true"></span>'
                     f'<span class="svc-price">₹{var.price_inr}</span>'
                     f"</li>"
                 )
@@ -136,16 +136,16 @@ def render_booking_page(
                     f'<option value="{html.escape(val)}">{html.escape(label)} — ₹{var.price_inr}</option>'
                 )
         elif svc.price_inr is not None:
-            service_rows.append(
+            grouped_rows[cat].append(
                 f'<li class="svc-item" data-service-id="{html.escape(svc.id)}" '
                 f'data-variant="" data-price="{svc.price_inr}" '
                 f'data-category="{html.escape(cat)}" data-choice="{html.escape(svc.id)}" '
                 f'tabindex="0" role="button" aria-label="Select {html.escape(svc.name)} ₹{svc.price_inr}">'
-                f'<div class="svc-main">'
+                f'<span class="svc-main">'
                 f'<span class="svc-name">{html.escape(svc.name)}</span>'
-                f'<span class="svc-cat-tag">{html.escape(cat)}</span>'
-                f'</div>'
                 f'<span class="svc-meta">{svc.duration_min} min</span>'
+                f"</span>"
+                f'<span class="svc-leader" aria-hidden="true"></span>'
                 f'<span class="svc-price">₹{svc.price_inr}</span>'
                 f"</li>"
             )
@@ -153,22 +153,37 @@ def render_booking_page(
                 f'<option value="{html.escape(svc.id)}">{html.escape(svc.name)} — ₹{svc.price_inr}</option>'
             )
 
+    category_sections: list[str] = []
+    for idx, cat in enumerate(categories):
+        rows_html = "".join(grouped_rows.get(cat) or [])
+        if not rows_html:
+            continue
+        list_id_attr = ' id="svc-list"' if idx == 0 else ""
+        category_sections.append(
+            f'<div class="svc-category" data-category-group="{html.escape(cat)}">'
+            f'<h3 class="cat-heading"><span class="cat-tick" aria-hidden="true"></span>{html.escape(cat)}</h3>'
+            f'<ul class="svc-list"{list_id_attr}>{rows_html}</ul>'
+            f"</div>"
+        )
+
     cat_pills = ['<button type="button" class="cat-pill active" data-cat="all">All</button>']
     for cat in categories:
         cat_pills.append(
-            f'<button type="button" class="cat-pill" data-cat="{html.escape(cat)}">{html.escape(cat.title())}</button>'
+            f'<button type="button" class="cat-pill" data-cat="{html.escape(cat)}">{html.escape(cat)}</button>'
         )
 
     feedback_html = ""
+    has_booking_success = False
     if booking_feedback:
         inferred_err = feedback_is_error if feedback_is_error is not None else (
             not booking_feedback.startswith("Booking request ")
         )
+        has_booking_success = not inferred_err
         cls = "alert alert-error" if inferred_err else "alert alert-success"
         icon = (
-            '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>'
+            '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"></circle><line x1="12" y1="8" x2="12" y2="12"></line><line x1="12" y1="16" x2="12.01" y2="16"></line></svg>'
             if inferred_err
-            else '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>'
+            else '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M22 11.08V12a10 10 0 1 1-5.93-9.14"></path><polyline points="22 4 12 14.01 9 11.01"></polyline></svg>'
         )
         feedback_html = f'<div class="{cls}" role="status">{icon}<span>{html.escape(booking_feedback)}</span></div>'
 
@@ -176,15 +191,31 @@ def render_booking_page(
     if spec.is_demo:
         demo_banner_html = (
             '<div class="demo-banner" role="note">'
+            '<div class="demo-inner">'
             '<span class="demo-pill">DEMO</span>'
-            "<span><strong>Fictional shop</strong> built with Signboard for the Agent Stack 48 "
+            "<span>Fictional shop built with Signboard for the Agent Stack 48 "
             "hackathon. Not a real salon; bookings are demonstration holds only.</span>"
+            "</div>"
             "</div>"
         )
 
     loc = ", ".join(p for p in [spec.area, spec.city] if p)
+    llms_url = f"{base_url}/s/{spec.slug}/llms.txt"
+    card_url = f"{base_url}/s/{spec.slug}/.well-known/agent-card.json"
     mcp_url = f"{base_url}/s/{spec.slug}/mcp"
     closed_days_json = json.dumps(spec.hours.closed_days)
+    booking_card_cls = "booking-card-sticky has-success" if has_booking_success else "booking-card-sticky"
+
+    facts_items = []
+    if loc:
+        facts_items.append(f'<span class="fact-item">{html.escape(loc)}</span>')
+    facts_items.append(
+        f'<span class="fact-item">Open {html.escape(spec.hours.open)}–{html.escape(spec.hours.close)} IST</span>'
+    )
+    facts_items.append(f'<span class="fact-item">Closed {html.escape(closed_str)}</span>')
+    facts_items.append(
+        f'<span class="fact-item">{spec.chairs} chair{"s" if spec.chairs != 1 else ""}</span>'
+    )
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -195,529 +226,851 @@ def render_booking_page(
   <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500&family=Playfair+Display:wght@600;700&family=Plus+Jakarta+Sans:wght@400;500;600;700&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=Hind:wght@400;500;600&family=Rozha+One&display=swap" rel="stylesheet" />
   <script type="application/ld+json">
 {json_ld_str}
   </script>
   <style>
     :root {{
-      --sb-red: #8B1E22;
-      --sb-red-dark: #5E1215;
-      --sb-red-soft: #F9EBEA;
-      --sb-cream: #F5EBDD;
-      --sb-cream-light: #FCF6EC;
-      --sb-white: #FFFFFF;
-      --sb-brass: #B8925A;
-      --sb-brass-light: #D9B77E;
-      --sb-brass-soft: #F4E7CE;
-      --sb-dark: #1F1410;
-      --sb-muted: #5A4338;
-      --sb-border: #DFCBB0;
-      --sb-ok: #1E663A;
-      --sb-ok-bg: #E7F5EC;
-      --sb-err: #9B1C1F;
-      --sb-err-bg: #FDECEC;
-      --font-display: "Playfair Display", Georgia, "Times New Roman", serif;
-      --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
-      --font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+      --paper: #FFFDF7;
+      --surface: #FFFFFF;
+      --soft: #F5F1E6;
+      --ink: #14213D;
+      --body: #3B4458;
+      --muted: #5D6678;
+      --line: #E6E0D2;
+      --fascia: #1F3A93;
+      --fascia-2: #172C70;
+      --fascia-text: #FFFDF7;
+      --marigold: #F2B21B;
+      --signal: #C8102E;
+      --success: #0F7A55;
+      --success-bg: #E6F4EE;
+      --danger: #B42318;
+      --danger-bg: #FDECEC;
+      --footer: #14213D;
+      --font-display: "Rozha One", Georgia, serif;
+      --font-sans: "Hind", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+      --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+      --ease-out: cubic-bezier(.22,1,.36,1);
     }}
     *, *::before, *::after {{ box-sizing: border-box; }}
-    html, body {{
-      max-width: 100%;
-      overflow-x: clip;
-    }}
+    html {{ scroll-behavior: smooth; }}
     body {{
       margin: 0;
       font-family: var(--font-sans);
-      font-size: 15px;
-      background: var(--sb-cream);
-      color: var(--sb-dark);
-      line-height: 1.5;
+      font-size: 16px;
+      background: var(--paper);
+      color: var(--body);
+      line-height: 1.6;
       -webkit-font-smoothing: antialiased;
     }}
     :focus-visible {{
-      outline: 2px solid var(--sb-brass);
+      outline: 2px solid var(--fascia);
       outline-offset: 2px;
     }}
-    .wrap {{
+    .container {{
       width: 100%;
-      max-width: 1100px;
+      max-width: 1160px;
       margin: 0 auto;
-      padding: 18px 18px 36px;
+      padding: 0 24px;
     }}
+
+    /* 1. Slim Demo Strip */
     .demo-banner {{
-      max-width: 100%;
-      background: var(--sb-brass-soft);
-      border: 1.5px solid var(--sb-brass);
-      color: #4A310B;
-      padding: 10px 14px;
-      border-radius: 12px;
-      margin-bottom: 14px;
-      font-size: 0.88rem;
+      background: var(--soft);
+      border-bottom: 1px solid var(--line);
+      color: var(--ink);
+      font-size: 14px;
+      line-height: 1.45;
+    }}
+    .demo-inner {{
+      max-width: 1160px;
+      margin: 0 auto;
+      padding: 8px 24px;
       display: flex;
       align-items: center;
       gap: 10px;
       flex-wrap: wrap;
     }}
-    .demo-banner > span {{
+    .demo-inner > span {{
       min-width: 0;
-      max-width: 100%;
       overflow-wrap: anywhere;
     }}
     .demo-pill {{
       display: inline-block;
-      background: var(--sb-red);
-      color: var(--sb-cream-light);
-      font-size: 0.72rem;
-      font-weight: 700;
-      letter-spacing: 0.05em;
-      padding: 2px 7px;
+      background: var(--marigold);
+      color: var(--ink);
+      font-size: 12px;
+      font-weight: 600;
+      letter-spacing: 0.04em;
+      padding: 2px 8px;
       border-radius: 4px;
+      flex-shrink: 0;
     }}
 
-    header {{
-      max-width: 100%;
-      background: linear-gradient(180deg, var(--sb-red) 0%, var(--sb-red-dark) 100%);
-      color: var(--sb-cream-light);
-      padding: 24px 24px 20px;
-      border-radius: 16px;
-      border-bottom: 4px solid var(--sb-brass);
-      margin-bottom: 18px;
-      box-shadow: 0 8px 24px rgba(31, 20, 16, 0.12);
-    }}
-    .header-top {{
+    /* 2. Ultramarine Enamel Fascia Hero */
+    .fascia-hero {{
+      position: relative;
+      background: linear-gradient(180deg, var(--fascia) 0%, var(--fascia-2) 100%);
+      color: var(--fascia-text);
+      min-height: 296px;
       display: flex;
-      justify-content: space-between;
-      align-items: flex-start;
-      gap: 14px;
-      flex-wrap: wrap;
-    }}
-    .header-top > div {{
-      min-width: 0;
-      max-width: 100%;
-    }}
-    .shop-eyebrow {{
-      font-size: 0.78rem;
-      font-weight: 600;
-      color: var(--sb-brass-light);
-      letter-spacing: 0.04em;
-      text-transform: uppercase;
-      margin-bottom: 4px;
-    }}
-    h1 {{
-      margin: 0 0 8px;
-      font-family: var(--font-display);
-      font-size: clamp(1.55rem, 3vw, 2.15rem);
-      font-weight: 700;
-      line-height: 1.15;
-      color: var(--sb-cream);
-      overflow-wrap: anywhere;
-    }}
-    .meta-pills {{
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      margin-top: 8px;
-    }}
-    .meta-pill {{
-      display: inline-flex;
       align-items: center;
-      gap: 6px;
-      max-width: 100%;
-      padding: 4px 11px;
-      border-radius: 999px;
-      background: rgba(31, 20, 16, 0.28);
-      border: 1px solid rgba(217, 183, 126, 0.42);
-      color: var(--sb-cream-light);
-      font-size: 0.82rem;
-      font-weight: 500;
-      overflow-wrap: anywhere;
+      padding: 40px 0;
+    }}
+    .fascia-hero::before {{
+      content: "";
+      position: absolute;
+      inset: 10px;
+      border: 1px solid rgba(255, 253, 247, 0.25);
+      border-radius: 4px;
+      pointer-events: none;
+    }}
+    .fascia-screw {{
+      position: absolute;
+      width: 6px;
+      height: 6px;
+      border-radius: 50%;
+      background: rgba(255, 253, 247, 0.42);
+      box-shadow: inset 0 1px 1px rgba(20, 33, 61, 0.45);
+      pointer-events: none;
+    }}
+    .screw-tl {{ top: 18px; left: 18px; }}
+    .screw-tr {{ top: 18px; right: 18px; }}
+    .screw-bl {{ bottom: 18px; left: 18px; }}
+    .screw-br {{ bottom: 18px; right: 18px; }}
+    .fascia-inner {{
+      position: relative;
+      z-index: 1;
+      width: 100%;
+    }}
+    .fascia-top {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      margin-bottom: 16px;
     }}
     .badge {{
       display: inline-flex;
       align-items: center;
       gap: 6px;
-      max-width: 100%;
-      padding: 5px 12px;
-      border-radius: 999px;
-      font-size: 0.8rem;
-      font-weight: 700;
-      background: var(--sb-cream);
-      color: var(--sb-red-dark);
-      border: 1px solid var(--sb-brass-light);
-      overflow-wrap: anywhere;
+      padding: 4px 10px;
+      border-radius: 4px;
+      font-size: 13px;
+      font-weight: 600;
+      background: rgba(255, 253, 247, 0.14);
+      color: var(--fascia-text);
+      border: 1px solid rgba(255, 253, 247, 0.28);
+    }}
+    .badge::before {{
+      content: "";
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: var(--marigold);
+      flex-shrink: 0;
     }}
     .badge-muted {{
-      background: rgba(245, 235, 221, 0.16);
-      color: var(--sb-cream-light);
-      border-color: rgba(217, 183, 126, 0.5);
+      background: rgba(255, 253, 247, 0.12);
+    }}
+    .fascia-title {{
+      margin: 0;
+      font-family: var(--font-display);
+      font-size: 72px;
+      font-weight: 400;
+      line-height: 1.04;
+      color: var(--fascia-text);
+      letter-spacing: -0.01em;
+      overflow-wrap: anywhere;
+    }}
+    .fascia-rule {{
+      display: block;
+      width: 100%;
+      max-width: 320px;
+      height: 3px;
+      margin: 14px 0 18px;
+      background: var(--marigold);
+      transform-origin: left center;
+    }}
+    .fascia-facts {{
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 8px 0;
+      font-size: 16px;
+      font-weight: 500;
+      color: var(--fascia-text);
+    }}
+    .fact-item {{
+      display: inline-flex;
+      align-items: center;
+      padding-right: 14px;
+      margin-right: 14px;
+      border-right: 1px solid rgba(255, 253, 247, 0.32);
+    }}
+    .fact-item:last-child {{
+      padding-right: 0;
+      margin-right: 0;
+      border-right: none;
     }}
 
+    @media (prefers-reduced-motion: no-preference) {{
+      .fascia-title {{
+        animation: fascia-reveal 700ms var(--ease-out) both;
+      }}
+      .fascia-rule {{
+        animation: rule-grow 300ms var(--ease-out) 480ms both;
+      }}
+      .fascia-facts {{
+        animation: facts-fade 280ms var(--ease-out) 660ms both;
+      }}
+      @keyframes fascia-reveal {{
+        from {{ clip-path: inset(0 100% 0 0); }}
+        to {{ clip-path: inset(0 0 0 0); }}
+      }}
+      @keyframes rule-grow {{
+        from {{ transform: scaleX(0); }}
+        to {{ transform: scaleX(1); }}
+      }}
+      @keyframes facts-fade {{
+        from {{ opacity: 0; transform: translateY(4px); }}
+        to {{ opacity: 1; transform: translateY(0); }}
+      }}
+    }}
+
+    /* Mobile Jump Button */
+    .mobile-jump-wrap {{
+      display: none;
+      margin: 16px 0 0;
+    }}
+    .mobile-jump-btn {{
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      width: 100%;
+      min-height: 44px;
+      padding: 10px 16px;
+      border-radius: 8px;
+      background: var(--fascia);
+      color: var(--fascia-text);
+      font-size: 16px;
+      font-weight: 600;
+      text-decoration: none;
+    }}
+
+    /* Feedback Alert */
+    .alert-wrap {{
+      margin-top: 24px;
+    }}
     .alert {{
-      max-width: 100%;
       display: flex;
       align-items: flex-start;
       gap: 10px;
-      padding: 13px 16px;
+      padding: 14px 16px;
       border-radius: 12px;
-      margin-bottom: 18px;
       font-weight: 600;
-      font-size: 0.94rem;
+      font-size: 15px;
+      line-height: 1.45;
     }}
     .alert > span {{ min-width: 0; overflow-wrap: anywhere; }}
     .alert svg {{ flex-shrink: 0; margin-top: 2px; }}
     .alert-success {{
-      background: var(--sb-ok-bg);
-      border: 1.5px solid #8AD1A6;
-      color: var(--sb-ok);
+      background: var(--success-bg);
+      border: 1px solid #96D3B9;
+      color: var(--success);
     }}
     .alert-error {{
-      background: var(--sb-err-bg);
-      border: 1.5px solid #E5A0A2;
-      color: var(--sb-err);
+      background: var(--danger-bg);
+      border: 1px solid #F0B4B0;
+      color: var(--danger);
     }}
 
+    /* 3. Main 12-Col Layout (7 ledger / 5 booking card) */
     .shop-layout {{
       display: grid;
-      grid-template-columns: minmax(0, 1.2fr) minmax(0, 0.85fr);
-      gap: 20px;
+      grid-template-columns: repeat(12, minmax(0, 1fr));
+      gap: 32px;
       align-items: start;
+      padding: 40px 0 56px;
     }}
-    @media (max-width: 860px) {{
-      .shop-layout {{ grid-template-columns: minmax(0, 1fr); }}
-    }}
-
-    .card {{
+    .ledger-col {{
+      grid-column: span 7;
       min-width: 0;
-      max-width: 100%;
-      background: var(--sb-white);
-      border: 1px solid var(--sb-border);
-      border-radius: 16px;
-      padding: 18px;
-      box-shadow: 0 2px 10px rgba(31, 20, 16, 0.05);
     }}
-    .booking-card-sticky {{
-      position: sticky;
-      top: 16px;
-      background: var(--sb-cream-light);
-      border: 1.5px solid var(--sb-brass);
+    .booking-col {{
+      grid-column: span 5;
+      min-width: 0;
     }}
-    @media (max-width: 860px) {{
-      .booking-card-sticky {{ position: static; }}
-    }}
-    .card-head {{
+    .ledger-head {{
       display: flex;
       justify-content: space-between;
-      align-items: center;
-      gap: 10px;
+      align-items: baseline;
+      gap: 12px;
       flex-wrap: wrap;
-      margin-bottom: 12px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--line);
+      margin-bottom: 16px;
     }}
-    h2 {{
+    .ledger-head h2 {{
       margin: 0;
       font-family: var(--font-display);
-      font-size: 1.25rem;
-      color: var(--sb-red-dark);
+      font-size: 36px;
+      font-weight: 400;
+      line-height: 1.15;
+      color: var(--ink);
     }}
     .hint-text {{
-      font-size: 0.82rem;
-      color: var(--sb-muted);
+      font-size: 14px;
+      color: var(--muted);
     }}
 
     .cat-bar {{
       display: flex;
-      gap: 6px;
+      gap: 8px;
       flex-wrap: wrap;
-      margin-bottom: 12px;
+      margin-bottom: 24px;
     }}
     .cat-pill {{
-      width: auto;
-      margin: 0;
       min-height: 36px;
-      padding: 5px 12px;
-      border-radius: 999px;
-      border: 1px solid var(--sb-border);
-      background: var(--sb-cream-light);
-      color: var(--sb-muted);
-      font-size: 0.82rem;
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid var(--line);
+      background: var(--surface);
+      color: var(--muted);
+      font-family: var(--font-sans);
+      font-size: 14px;
       font-weight: 600;
       cursor: pointer;
+      transition: background-color 150ms ease, color 150ms ease, border-color 150ms ease;
     }}
-    .cat-pill:hover {{ background: var(--sb-brass-soft); color: var(--sb-dark); }}
+    .cat-pill:hover {{
+      background: var(--soft);
+      color: var(--ink);
+      border-color: #CFC6B4;
+    }}
     .cat-pill.active {{
-      background: var(--sb-red);
-      border-color: var(--sb-red);
-      color: var(--sb-cream-light);
+      background: var(--fascia);
+      border-color: var(--fascia);
+      color: var(--fascia-text);
     }}
 
-    .svc-list {{ list-style: none; padding: 0; margin: 0; display: flex; flex-direction: column; gap: 6px; }}
-    .svc-item {{
+    /* Rate-Card Ledger */
+    .svc-category {{
+      margin-bottom: 28px;
+    }}
+    .svc-category.hidden {{ display: none; }}
+    .cat-heading {{
+      margin: 0 0 8px;
+      font-family: var(--font-display);
+      font-size: 24px;
+      font-weight: 400;
+      line-height: 1.25;
+      color: var(--ink);
       display: flex;
       align-items: center;
+      gap: 10px;
+    }}
+    .cat-tick {{
+      display: inline-block;
+      width: 3px;
+      height: 20px;
+      background: var(--signal);
+      border-radius: 2px;
+      flex-shrink: 0;
+    }}
+    .svc-list {{
+      list-style: none;
+      padding: 0;
+      margin: 0;
+      border-top: 1px solid var(--line);
+    }}
+    .svc-item {{
+      position: relative;
+      display: flex;
+      align-items: baseline;
       gap: 12px;
-      padding: 11px 12px;
-      border: 1px solid #EFE4D4;
-      border-radius: 10px;
-      background: var(--sb-white);
+      min-height: 52px;
+      padding: 12px 12px 12px 14px;
+      border-bottom: 1px solid var(--line);
       cursor: pointer;
-      transition: border-color 140ms ease, background-color 140ms ease;
+      transition: background-color 150ms ease;
+    }}
+    .svc-item::before {{
+      content: "";
+      position: absolute;
+      left: 0;
+      top: 6px;
+      bottom: 6px;
+      width: 3px;
+      background: transparent;
+      border-radius: 2px;
+      transition: background-color 150ms ease;
     }}
     .svc-item:hover {{
-      border-color: var(--sb-brass);
-      background: var(--sb-cream-light);
+      background: var(--soft);
+    }}
+    .svc-item:hover .svc-leader {{
+      border-bottom-color: var(--marigold);
     }}
     .svc-item.selected {{
-      border-color: var(--sb-red);
-      background: var(--sb-red-soft);
+      background: var(--soft);
+    }}
+    .svc-item.selected::before {{
+      background: var(--fascia);
     }}
     .svc-item.hidden {{ display: none; }}
     .svc-main {{
-      flex: 1;
+      display: inline-flex;
+      align-items: baseline;
+      gap: 8px;
+      flex-wrap: wrap;
       min-width: 0;
-      display: flex;
-      flex-direction: column;
-      gap: 2px;
     }}
-    .svc-name {{ font-weight: 600; color: var(--sb-dark); overflow-wrap: anywhere; }}
-    .svc-cat-tag {{ font-size: 0.75rem; color: var(--sb-muted); text-transform: capitalize; }}
+    .svc-name {{
+      font-size: 16px;
+      font-weight: 600;
+      color: var(--ink);
+      overflow-wrap: anywhere;
+    }}
     .svc-meta {{
-      font-size: 0.82rem;
-      color: var(--sb-muted);
+      font-size: 14px;
+      color: var(--muted);
       white-space: nowrap;
       font-variant-numeric: tabular-nums;
+    }}
+    .svc-leader {{
+      flex: 1;
+      min-width: 24px;
+      border-bottom: 2px dotted var(--line);
+      align-self: baseline;
+      transform: translateY(-3px);
+      transition: border-color 150ms ease;
     }}
     .svc-price {{
-      font-weight: 700;
-      font-size: 1rem;
-      color: var(--sb-red-dark);
+      font-size: 18px;
+      font-weight: 600;
+      color: var(--ink);
       white-space: nowrap;
       font-variant-numeric: tabular-nums;
+      text-align: right;
     }}
 
+    /* Sticky Booking Card (only boxed element) */
+    .booking-card-sticky {{
+      position: sticky;
+      top: 24px;
+      background: var(--surface);
+      border-radius: 12px;
+      padding: 24px;
+      box-shadow: 0 0 0 1px var(--line), 0 8px 24px -12px rgba(20, 33, 61, 0.18);
+    }}
+    .booking-card-sticky.has-success {{
+      box-shadow: 0 0 0 1.5px var(--success), 0 8px 24px -12px rgba(15, 122, 85, 0.2);
+    }}
+    .booking-card-sticky h2 {{
+      margin: 0 0 16px;
+      font-family: var(--font-display);
+      font-size: 24px;
+      font-weight: 400;
+      line-height: 1.2;
+      color: var(--ink);
+    }}
     .selected-summary {{
-      max-width: 100%;
       display: flex;
       justify-content: space-between;
       align-items: center;
-      gap: 8px;
-      padding: 10px 12px;
-      border-radius: 10px;
-      background: var(--sb-white);
-      border: 1px solid var(--sb-border);
-      margin-bottom: 10px;
-      font-size: 0.86rem;
+      gap: 12px;
+      padding: 12px 14px;
+      border-radius: 8px;
+      background: var(--soft);
+      border: 1px solid var(--line);
+      margin-bottom: 14px;
+      font-size: 14px;
+      color: var(--ink);
     }}
-    .selected-summary > span {{ min-width: 0; overflow-wrap: anywhere; }}
-    .selected-summary strong {{ color: var(--sb-red-dark); font-variant-numeric: tabular-nums; flex-shrink: 0; }}
-
+    .selected-summary > span {{ min-width: 0; overflow-wrap: anywhere; font-weight: 500; }}
+    .selected-summary strong {{
+      color: var(--fascia);
+      font-size: 16px;
+      font-weight: 600;
+      font-variant-numeric: tabular-nums;
+      flex-shrink: 0;
+    }}
     label {{
       display: block;
-      font-size: 0.88rem;
+      font-size: 14px;
       font-weight: 600;
-      margin: 12px 0 5px;
-      color: var(--sb-dark);
+      margin: 14px 0 6px;
+      color: var(--ink);
     }}
     input, select, textarea {{
       display: block;
       width: 100%;
-      max-width: 100%;
       min-width: 0;
       min-height: 44px;
       padding: 10px 12px;
-      border: 1px solid var(--sb-border);
-      border-radius: 10px;
-      background: var(--sb-white);
-      color: var(--sb-dark);
-      font: inherit;
+      border: 1px solid #CFC8B8;
+      border-radius: 8px;
+      background: var(--surface);
+      color: var(--ink);
+      font-family: var(--font-sans);
       font-size: 16px;
+      line-height: 1.4;
+      transition: border-color 150ms ease, box-shadow 150ms ease;
+    }}
+    input:focus, select:focus, textarea:focus {{
+      outline: none;
+      border-color: var(--fascia);
+      box-shadow: 0 0 0 3px rgba(31, 58, 147, 0.18);
     }}
     select {{
       padding-right: 28px;
       text-overflow: ellipsis;
     }}
-    textarea {{ min-height: 70px; resize: vertical; }}
+    textarea {{ min-height: 76px; resize: vertical; }}
     .preset-row {{
       display: flex;
-      gap: 6px;
+      gap: 8px;
       flex-wrap: wrap;
       margin-bottom: 8px;
     }}
     .preset-btn {{
-      width: auto;
-      margin: 0;
-      min-height: 36px;
-      padding: 5px 10px;
+      min-height: 40px;
+      padding: 6px 12px;
       border-radius: 8px;
-      border: 1px solid var(--sb-brass);
-      background: var(--sb-white);
-      color: var(--sb-red-dark);
-      font-size: 0.8rem;
+      border: 1px solid var(--line);
+      background: var(--soft);
+      color: var(--ink);
+      font-family: var(--font-sans);
+      font-size: 14px;
       font-weight: 600;
       cursor: pointer;
+      transition: background-color 150ms ease, border-color 150ms ease;
     }}
-    .preset-btn:hover {{ background: var(--sb-brass-soft); }}
+    .preset-btn:hover {{
+      background: #ECE6D6;
+      border-color: #C9BFA9;
+    }}
 
     .submit-btn {{
-      margin-top: 16px;
+      margin-top: 18px;
       width: 100%;
       min-height: 48px;
       padding: 12px 16px;
-      background: var(--sb-red);
-      color: var(--sb-cream-light);
-      border: 1px solid var(--sb-red-dark);
-      border-radius: 10px;
-      font-size: 1rem;
-      font-weight: 700;
+      background: var(--fascia);
+      color: var(--fascia-text);
+      border: 1px solid var(--fascia-2);
+      border-radius: 8px;
+      font-family: var(--font-sans);
+      font-size: 16px;
+      font-weight: 600;
       cursor: pointer;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 8px;
       touch-action: manipulation;
+      transition: background-color 150ms ease, transform 80ms ease;
     }}
-    .submit-btn:hover {{ background: var(--sb-red-dark); }}
+    .submit-btn:hover {{ background: var(--fascia-2); }}
+    .submit-btn:active {{ transform: translateY(1px); }}
+    .submit-btn .btn-spinner {{
+      display: none;
+      width: 16px;
+      height: 16px;
+      border: 2px solid rgba(255, 253, 247, 0.35);
+      border-top-color: var(--fascia-text);
+      border-radius: 50%;
+    }}
+    .submit-btn.is-submitting .btn-spinner {{
+      display: inline-block;
+      animation: spin 700ms linear infinite;
+    }}
+    @keyframes spin {{ to {{ transform: rotate(360deg); }} }}
     .reassure {{
-      margin: 10px 0 0;
-      font-size: 0.8rem;
-      color: var(--sb-muted);
-      text-align: center;
+      margin: 12px 0 0;
+      font-size: 14px;
+      color: var(--muted);
+      line-height: 1.45;
     }}
 
-    .footer-card {{
-      max-width: 100%;
-      margin-top: 20px;
-      background: var(--sb-cream-light);
-      border: 1px solid var(--sb-border);
-      border-radius: 14px;
-      padding: 14px 16px;
-      font-size: 0.84rem;
-      color: var(--sb-muted);
+    /* 4. Footer "For AI assistants" */
+    .ai-footer {{
+      background: var(--footer);
+      color: var(--fascia-text);
+      padding: 40px 0 48px;
+      border-top: 3px solid var(--marigold);
+    }}
+    .ai-footer-inner {{
+      display: flex;
+      flex-direction: column;
+      gap: 24px;
+    }}
+    .ai-footer-top {{
       display: flex;
       justify-content: space-between;
-      align-items: center;
-      gap: 12px;
+      align-items: flex-start;
+      gap: 24px;
       flex-wrap: wrap;
     }}
-    .footer-card > div {{
+    .ai-footer h2 {{
+      margin: 0 0 4px;
+      font-family: var(--font-sans);
+      font-size: 18px;
+      font-weight: 600;
+      color: var(--fascia-text);
+    }}
+    .ai-footer-sub {{
+      margin: 0;
+      font-size: 14px;
+      color: #B7C3D6;
+    }}
+    .ai-rows {{
+      display: flex;
+      flex-direction: column;
+      border-top: 1px solid rgba(255, 253, 247, 0.14);
+    }}
+    .ai-row {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 16px;
+      padding: 12px 0;
+      border-bottom: 1px solid rgba(255, 253, 247, 0.14);
+      flex-wrap: wrap;
+    }}
+    .ai-row-info {{
+      display: flex;
+      align-items: baseline;
+      gap: 12px;
+      flex-wrap: wrap;
       min-width: 0;
-      max-width: 100%;
+      flex: 1;
+    }}
+    .ai-row-label {{
+      font-size: 14px;
+      font-weight: 600;
+      color: var(--fascia-text);
+      min-width: 120px;
+    }}
+    .ai-row a {{
+      color: #7FD1FF;
+      text-decoration: none;
+      font-family: var(--font-mono);
+      font-size: 13px;
       overflow-wrap: anywhere;
     }}
-    .footer-card a {{ color: var(--sb-red-dark); font-weight: 600; }}
-    .footer-card code {{
+    .ai-row a:hover {{ text-decoration: underline; }}
+    .ai-row code {{
       font-family: var(--font-mono);
-      background: #EFE3CE;
-      color: var(--sb-dark);
-      padding: 2px 6px;
-      border-radius: 5px;
+      font-size: 13px;
+      color: #EEF2F8;
       overflow-wrap: anywhere;
     }}
     .copy-mcp-btn {{
-      width: auto;
-      margin: 0;
-      min-height: 32px;
-      padding: 4px 10px;
-      border-radius: 6px;
-      border: 1px solid var(--sb-brass);
-      background: var(--sb-white);
-      color: var(--sb-red-dark);
-      font-size: 0.78rem;
-      font-weight: 600;
+      min-height: 36px;
+      padding: 6px 12px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 253, 247, 0.28);
+      background: rgba(255, 253, 247, 0.08);
+      color: var(--fascia-text);
+      font-family: var(--font-sans);
+      font-size: 14px;
+      font-weight: 500;
       cursor: pointer;
+      transition: background-color 150ms ease, border-color 150ms ease;
     }}
-    .copy-mcp-btn:hover {{ background: var(--sb-brass-soft); }}
+    .copy-mcp-btn:hover {{
+      background: rgba(255, 253, 247, 0.16);
+      border-color: var(--marigold);
+    }}
+    .footer-brand {{
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      flex-wrap: wrap;
+      font-size: 14px;
+      color: #B7C3D6;
+    }}
+    .listed-by {{
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      color: var(--fascia-text);
+    }}
+    .signboard-wordmark {{
+      font-family: var(--font-display);
+      font-size: 20px;
+      color: var(--marigold);
+      line-height: 1;
+    }}
 
+    @media (max-width: 860px) {{
+      .shop-layout {{
+        grid-template-columns: minmax(0, 1fr);
+        gap: 28px;
+        padding: 24px 0 40px;
+      }}
+      .ledger-col, .booking-col {{
+        grid-column: span 1;
+      }}
+      .booking-card-sticky {{
+        position: static;
+      }}
+      .mobile-jump-wrap {{
+        display: block;
+      }}
+    }}
     @media (max-width: 640px) {{
-      .wrap {{ padding: 12px 12px 28px; }}
-      header {{ padding: 18px 16px; border-radius: 14px; }}
-      .card {{ padding: 14px; border-radius: 14px; }}
-      .cat-pill {{ min-height: 40px; }}
-      .preset-btn {{ min-height: 40px; }}
+      .container {{ padding: 0 16px; }}
+      .demo-inner {{ padding: 8px 16px; }}
+      .fascia-hero {{ min-height: 220px; padding: 32px 0; }}
+      .fascia-title {{ font-size: 44px; }}
+      .ledger-head h2 {{ font-size: 28px; }}
+      .cat-pill {{ min-height: 44px; }}
+      .preset-btn {{ min-height: 44px; }}
+      .copy-mcp-btn {{ min-height: 44px; }}
+      .ai-row a {{ min-height: 44px; display: inline-flex; align-items: center; }}
+      .svc-item {{ padding: 12px 8px 12px 12px; }}
+    }}
+
+    @media (prefers-reduced-motion: reduce) {{
+      *, *::before, *::after {{
+        animation-duration: 0.01ms !important;
+        animation-iteration-count: 1 !important;
+        transition-duration: 0.01ms !important;
+        scroll-behavior: auto !important;
+      }}
     }}
   </style>
 </head>
 <body>
-  <div class="wrap">
-    {demo_banner_html}
-    <header>
-      <div class="header-top">
-        <div>
-          <div class="shop-eyebrow">Signboard Verified Booking Page</div>
-          <h1>{html.escape(spec.name)}</h1>
-        </div>
+  {demo_banner_html}
+  <header class="fascia-hero">
+    <span class="fascia-screw screw-tl" aria-hidden="true"></span>
+    <span class="fascia-screw screw-tr" aria-hidden="true"></span>
+    <span class="fascia-screw screw-bl" aria-hidden="true"></span>
+    <span class="fascia-screw screw-br" aria-hidden="true"></span>
+    <div class="container fascia-inner">
+      <div class="fascia-top">
         {badge_html}
       </div>
-      <div class="meta-pills">
-        <span class="meta-pill">{html.escape(loc)}</span>
-        <span class="meta-pill">Open {html.escape(spec.hours.open)}–{html.escape(spec.hours.close)} IST</span>
-        <span class="meta-pill">Closed: {html.escape(closed_str)}</span>
-        <span class="meta-pill">{spec.chairs} chair{"s" if spec.chairs != 1 else ""}</span>
+      <h1 class="fascia-title">{html.escape(spec.name)}</h1>
+      <span class="fascia-rule" aria-hidden="true"></span>
+      <div class="fascia-facts">
+        {"".join(facts_items)}
       </div>
-    </header>
+    </div>
+  </header>
 
-    {feedback_html}
+  <div class="container">
+    <div class="mobile-jump-wrap">
+      <a href="#booking-heading" class="mobile-jump-btn">Book a chair</a>
+    </div>
+
+    {f'<div class="alert-wrap">{feedback_html}</div>' if feedback_html else ""}
 
     <main class="shop-layout">
-      <section class="card" aria-labelledby="services-heading">
-        <div class="card-head">
+      <section class="ledger-col" aria-labelledby="services-heading">
+        <div class="ledger-head">
           <h2 id="services-heading">Services &amp; Rates</h2>
-          <span class="hint-text">Tap a service to select</span>
+          <span class="hint-text">Select a service to book</span>
         </div>
         <div class="cat-bar" role="group" aria-label="Filter services by category">
           {"".join(cat_pills)}
         </div>
-        <ul class="svc-list" id="svc-list">
-          {"".join(service_rows)}
-        </ul>
+        {"".join(category_sections)}
       </section>
 
-      <section class="card booking-card-sticky" aria-labelledby="booking-heading">
-        <div class="card-head">
-          <h2 id="booking-heading">Request a Booking</h2>
-        </div>
-        <div class="selected-summary" id="selected-summary">
-          <span id="summary-name">Selected service</span>
-          <strong id="summary-price">₹—</strong>
-        </div>
-        <form method="post" action="/s/{html.escape(spec.slug)}/book">
-          <label for="service_choice">Service</label>
-          <select id="service_choice" name="service_choice" required>
-            {"".join(option_items)}
-          </select>
-
-          <label for="start">Preferred Date &amp; Time (IST)</label>
-          <div class="preset-row" aria-label="Quick open time slots">
-            <button type="button" class="preset-btn" data-hour="11">Next open 11:00 AM</button>
-            <button type="button" class="preset-btn" data-hour="18">Next open 6:00 PM</button>
+      <aside class="booking-col">
+        <section class="{booking_card_cls}" aria-labelledby="booking-heading">
+          <h2 id="booking-heading">Request a booking</h2>
+          <div class="selected-summary" id="selected-summary">
+            <span id="summary-name">Selected service</span>
+            <strong id="summary-price">₹—</strong>
           </div>
-          <input id="start" name="start" type="datetime-local" required />
+          <form id="booking-form" method="post" action="/s/{html.escape(spec.slug)}/book">
+            <label for="service_choice">Service</label>
+            <select id="service_choice" name="service_choice" required>
+              {"".join(option_items)}
+            </select>
 
-          <label for="customer_name">Your Name</label>
-          <input id="customer_name" name="customer_name" type="text" required placeholder="e.g. Rohan" />
+            <label for="start">Preferred date &amp; time (IST)</label>
+            <div class="preset-row" aria-label="Quick open time slots">
+              <button type="button" class="preset-btn" data-hour="11">Next open 11:00 AM</button>
+              <button type="button" class="preset-btn" data-hour="18">Next open 6:00 PM</button>
+            </div>
+            <input id="start" name="start" type="datetime-local" required />
 
-          <label for="note">Notes (optional)</label>
-          <textarea id="note" name="note" rows="2" placeholder="Any preference..."></textarea>
+            <label for="customer_name">Your name</label>
+            <input id="customer_name" name="customer_name" type="text" required placeholder="e.g. Rohan" />
 
-          <button type="submit" class="submit-btn">Request Booking</button>
-          <p class="reassure">Requests create a temporary chair hold pending shop owner confirmation.</p>
-        </form>
-      </section>
+            <label for="note">Notes (optional)</label>
+            <textarea id="note" name="note" rows="2" placeholder="Any preference..."></textarea>
+
+            <button type="submit" id="booking-submit-btn" class="submit-btn">
+              <span class="btn-spinner" aria-hidden="true"></span>
+              <span>Request booking</span>
+            </button>
+            <p class="reassure">Requests create a temporary chair hold pending shop owner confirmation.</p>
+          </form>
+        </section>
+      </aside>
     </main>
-
-    <footer class="footer-card">
-      <div>
-        For AI assistants: <a href="/s/{html.escape(spec.slug)}/llms.txt">llms.txt</a> ·
-        <a href="/s/{html.escape(spec.slug)}/.well-known/agent-card.json">agent-card.json</a> ·
-        MCP endpoint: <code id="mcp-url-code">{html.escape(mcp_url)}</code>
-      </div>
-      <button type="button" class="copy-mcp-btn" id="copy-mcp-btn">Copy MCP URL</button>
-    </footer>
   </div>
+
+  <footer class="ai-footer">
+    <div class="container ai-footer-inner">
+      <div class="ai-footer-top">
+        <div>
+          <h2>For AI assistants</h2>
+          <p class="ai-footer-sub">Machine-readable service catalogue, pricing rules, and live MCP booking endpoint.</p>
+        </div>
+      </div>
+      <div class="ai-rows">
+        <div class="ai-row">
+          <div class="ai-row-info">
+            <span class="ai-row-label">llms.txt</span>
+            <a href="/s/{html.escape(spec.slug)}/llms.txt" id="llms-url-code">{html.escape(llms_url)}</a>
+          </div>
+          <button type="button" class="copy-mcp-btn" data-copy-target="llms-url-code" data-default-label="Copy">Copy</button>
+        </div>
+        <div class="ai-row">
+          <div class="ai-row-info">
+            <span class="ai-row-label">agent-card.json</span>
+            <a href="/s/{html.escape(spec.slug)}/.well-known/agent-card.json" id="card-url-code">{html.escape(card_url)}</a>
+          </div>
+          <button type="button" class="copy-mcp-btn" data-copy-target="card-url-code" data-default-label="Copy">Copy</button>
+        </div>
+        <div class="ai-row">
+          <div class="ai-row-info">
+            <span class="ai-row-label">MCP endpoint</span>
+            <code id="mcp-url-code">{html.escape(mcp_url)}</code>
+          </div>
+          <button type="button" class="copy-mcp-btn" id="copy-mcp-btn" data-copy-target="mcp-url-code" data-default-label="Copy MCP URL">Copy MCP URL</button>
+        </div>
+      </div>
+      <div class="footer-brand">
+        <span class="listed-by">Listed by <span class="signboard-wordmark">Signboard</span></span>
+        <span>{html.escape(spec.name)}</span>
+      </div>
+    </div>
+  </footer>
 
   <script>
     (function() {{
       const closedDays = {closed_days_json};
+      const prefersReduced = window.matchMedia && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
       const selectEl = document.getElementById('service_choice');
       const startInput = document.getElementById('start');
       const summaryName = document.getElementById('summary-name');
       const summaryPrice = document.getElementById('summary-price');
       const items = Array.from(document.querySelectorAll('.svc-item'));
+      const catGroups = Array.from(document.querySelectorAll('.svc-category'));
 
       function syncSelectedUI() {{
         const val = selectEl.value;
@@ -738,7 +1091,10 @@ def render_booking_page(
           selectEl.value = li.dataset.choice;
           syncSelectedUI();
           if (window.innerWidth <= 860) {{
-            document.getElementById('booking-heading').scrollIntoView({{ behavior: 'smooth', block: 'start' }});
+            document.getElementById('booking-heading').scrollIntoView({{
+              behavior: prefersReduced ? 'auto' : 'smooth',
+              block: 'start'
+            }});
           }}
         }};
         li.addEventListener('click', pick);
@@ -758,6 +1114,10 @@ def render_booking_page(
           document.querySelectorAll('.cat-pill').forEach(b => b.classList.toggle('active', b === btn));
           items.forEach(li => {{
             li.classList.toggle('hidden', cat !== 'all' && li.dataset.category !== cat);
+          }});
+          catGroups.forEach(grp => {{
+            const gCat = grp.dataset.categoryGroup;
+            grp.classList.toggle('hidden', cat !== 'all' && gCat !== cat);
           }});
         }});
       }});
@@ -789,17 +1149,28 @@ def render_booking_page(
         }});
       }});
 
-      const copyBtn = document.getElementById('copy-mcp-btn');
-      if (copyBtn) {{
-        copyBtn.addEventListener('click', async () => {{
-          const txt = document.getElementById('mcp-url-code').textContent;
-          try {{
-            await navigator.clipboard.writeText(txt);
-            copyBtn.textContent = 'Copied ✓';
-            setTimeout(() => {{ copyBtn.textContent = 'Copy MCP URL'; }}, 2000);
-          }} catch (_) {{}}
+      const bookingForm = document.getElementById('booking-form');
+      const submitBtn = document.getElementById('booking-submit-btn');
+      if (bookingForm && submitBtn) {{
+        bookingForm.addEventListener('submit', () => {{
+          submitBtn.classList.add('is-submitting');
         }});
       }}
+
+      document.querySelectorAll('.copy-mcp-btn').forEach(btn => {{
+        btn.addEventListener('click', async () => {{
+          const targetId = btn.dataset.copyTarget || 'mcp-url-code';
+          const defaultLabel = btn.dataset.defaultLabel || 'Copy';
+          const targetEl = document.getElementById(targetId);
+          if (!targetEl) return;
+          const txt = targetEl.textContent.trim();
+          try {{
+            await navigator.clipboard.writeText(txt);
+            btn.textContent = 'Copied';
+            setTimeout(() => {{ btn.textContent = defaultLabel; }}, 2000);
+          }} catch (_) {{}}
+        }});
+      }});
     }})();
   </script>
 </body>

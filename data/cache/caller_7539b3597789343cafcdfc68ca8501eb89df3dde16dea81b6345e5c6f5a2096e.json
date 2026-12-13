@@ -1,0 +1,55 @@
+{
+  "calls": [
+    {
+      "name": "request_booking",
+      "args": {
+        "service_id": "haircut-gents-ladies",
+        "agent_name": "SignboardCaller",
+        "start": "2026-12-14T18:00:00+05:30",
+        "customer_name": "Rohan",
+        "variant": "Gents"
+      }
+    }
+  ],
+  "text": "",
+  "model_content": {
+    "parts": [
+      {
+        "media_resolution": null,
+        "code_execution_result": null,
+        "executable_code": null,
+        "file_data": null,
+        "function_call": {
+          "id": "call_2985009937124691108",
+          "args": {
+            "service_id": "haircut-gents-ladies",
+            "agent_name": "SignboardCaller",
+            "start": "2026-12-14T18:00:00+05:30",
+            "customer_name": "Rohan",
+            "variant": "Gents"
+          },
+          "name": "request_booking",
+          "partial_args": null,
+          "will_continue": null
+        },
+        "function_response": null,
+        "inline_data": null,
+        "text": null,
+        "thought": null,
+        "thought_signature": "EqQBCqEBAVjVB3s8Csj-9JsvZKeu3uwUTFTci-Iu6UfOW5SXiARu5SgRnNitj4pNSZyuQ9Fae9u5f1UPm08OnICcJduZIiz1pHMeJPbyPSOggRNyPaQWfZu8rzYGOzwsRFaZlM8-DZeom512wUKeqR2Ym2lStubkfMelQ6mWKTqMSqpFp9xMWrKLoCoA3p5dvvTXMHlPhbO-fY_-x3guo5gjL1cw0kI=",
+        "video_metadata": null,
+        "tool_call": null,
+        "tool_response": null,
+        "part_metadata": null,
+        "audio_transcription": null,
+        "media_processing": null,
+        "speech_metadata": null,
+        "document_metadata": null,
+        "spreadsheet_metadata": null,
+        "audio_metadata": null,
+        "image_metadata": null
+      }
+    ],
+    "role": "model"
+  }
+}

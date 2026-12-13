@@ -33,11 +33,11 @@ Sponsors named on screen while their product is active: **Gemini**, **Sandcovery
 **On Screen:**
 - Timeline panel on Hub Dashboard showing live Sandcovery staging (`sandcovery (ec2)`, route strategy `fastest`, sandbox boot `3.3s`).
 - **On-screen sponsor badge: `Sandcovery`** while `sandcovery.py` boots `rules.py` inside the sandbox.
-- **Attempt 1 passes 7/7 checks in `51.08s`**: `mcp_handshake_and_tools` (5 tools), `exact_service_quotes` (19 items), `surface_consistency` (HTML = JSON-LD = `llms.txt` = MCP), `closed_and_outside_hours_refused`, `edge_cases_and_safety` (6 edge cases), `parallel_slot_race` (20 parallel -> `2` holds, `18` `slot_full`, `chairs=2`), and `never_auto_confirms`.
+- **Attempt 1 passes 7/7 checks in `50.04s`**: `mcp_handshake_and_tools` (5 tools), `exact_service_quotes` (19 items), `surface_consistency` (HTML = JSON-LD = `llms.txt` = MCP), `closed_and_outside_hours_refused`, `edge_cases_and_safety` (6 edge cases), `parallel_slot_race` (20 parallel -> `2` holds, `18` `slot_full`, `chairs=2`), and `never_auto_confirms`.
 - Lower-third safety-net note: *If a check fails, Signboard regenerates the rules once and asks the owner.*
 
 **Voice-Over:**
-> Generated pricing code is untrusted, so we never put it straight online. Signboard boots the shop inside a Sandcovery sandbox and runs seven real MCP and HTTP checks—including exact quotes, cross-surface price parity, prompt-injection fuzzing, and a twenty-parallel-booking race test. Attempt one passes all seven checks in 51.08 seconds—and if a check fails, Signboard regenerates the rules once and asks the owner.
+> Generated pricing code is untrusted, so we never put it straight online. Signboard boots the shop inside a Sandcovery sandbox and runs seven real MCP and HTTP checks—including exact quotes, cross-surface price parity, prompt-injection fuzzing, and a twenty-parallel-booking race test. Attempt one passes all seven checks in 50.04 seconds—and if a check fails, Signboard regenerates the rules once and asks the owner.
 
 ---
 
