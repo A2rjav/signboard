@@ -42,7 +42,7 @@ Signboard turns one WhatsApp rate-card photo into a verified storefront and AI e
 
 Human agency is mandatory: `request_booking` only creates a `pending_owner_approval` hold. The owner approves (`1`) or declines (`2`) every booking by text. Today a shop puts the link in its WhatsApp bio to stop "price?" chats; tomorrow Wellknown and ONDC bring agent traffic with zero commission.
 
-Honest scope: `SHREE UNISEX SALON` is a fictional demo shop (`is_demo=True`), WhatsApp runs via the Hub's in-browser phone mirror (Twilio credentials unconfigured), Sandcovery ran on the accountless `ec2` trial tier, and two-party Ed25519 receipts (`rc_gx32b4dqu2d3`) verify locally (`local_requester_sig_ok=True`, `local_provider_sig_ok=True`) while Wellknown `POST /receipts/verify` reports `verified=False` (`keysOnRecord=0`) because its REST API has no key-registration endpoint.
+Honest scope: `SHREE UNISEX SALON` is a fictional demo shop (`is_demo=True`), WhatsApp runs via the Hub's in-browser phone mirror (the Twilio trial number only allows pre-approved templates for outbound messages), Sandcovery ran on the accountless `ec2` trial tier, and two-party Ed25519 receipts (`rc_gx32b4dqu2d3`) verify locally (`local_requester_sig_ok=True`, `local_provider_sig_ok=True`) while Wellknown `POST /receipts/verify` reports `verified=False` (`keysOnRecord=0`) because its REST API has no key-registration endpoint.
 ```
 
 ## Architecture Explanation (204 words)
@@ -61,6 +61,8 @@ Signboard separates an owner control plane from an untrusted shop runtime:
 ---
 
 ## Reference Links (Verified Live)
+- **GitHub Repository**: https://github.com/A2rjav/signboard
+- **Live Demo / Judge Dashboard (Hub on BoxLite)**: https://8800-d-54786a3949576b747a504631.proxy.boxlite.ai/
 - **Live Demo Booking Page (BoxLite)**: https://8801-d-77766c666a6d725741447271.proxy.boxlite.ai/s/shree-unisex-salon
 - **Live MCP Endpoint**: https://8801-d-77766c666a6d725741447271.proxy.boxlite.ai/s/shree-unisex-salon/mcp
 - **Live A2A Agent Card**: https://8801-d-77766c666a6d725741447271.proxy.boxlite.ai/s/shree-unisex-salon/.well-known/agent-card.json
