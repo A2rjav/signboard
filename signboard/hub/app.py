@@ -48,42 +48,61 @@ DASHBOARD_HTML = """<!DOCTYPE html>
   <link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500&family=Geist:wght@400;500;600;700&family=Rozha+One&display=swap" rel="stylesheet" />
   <style>
     :root {
-      /* Dark Ink-Blue Enamel Tokens */
-      --bg: #0B1626;
-      --bg-2: #0F1D31;
-      --surface: #13243B;
-      --surface-2: #1A2E4A;
-      --line: #22395A;
-      --line-strong: #2F4B73;
-      --text: #EEF2F8;
-      --text-2: #B7C3D6;
-      --muted: #8C9AB2;
-      --accent: #F2B21B;
-      --accent-ink: #0B1626;
-      --accent-2: #6EA8FF;
-      --success: #3CCB7F;
-      --success-bg: rgba(60, 203, 127, 0.14);
-      --warn: #F2B21B;
-      --warn-bg: rgba(242, 178, 27, 0.14);
-      --danger: #FF6B6B;
-      --danger-bg: rgba(255, 107, 107, 0.14);
+      /* Warm Hand-Painted Signboard Palette (Daylight) */
+      --bg: #FBF4EA;
+      --bg-2: #F6E9D8;
+      --surface: #FFFFFF;
+      --surface-2: #FFF3E2;
+      --line: #EBD8C1;
+      --line-strong: #D8B892;
+      --text: #261711;
+      --text-2: #563F31;
+      --muted: #75604F;
+      --accent: #F5A511;
+      --accent-ink: #261711;
+      --primary: #C2410C;
+      --primary-hover: #9A3412;
+      --success: #2E7D4F;
+      --success-text: #24663F;
+      --success-bg: #E3F3E8;
+      --warn: #B45309;
+      --warn-text: #9A4506;
+      --warn-bg: #FFF1D6;
+      --danger: #B42318;
+      --danger-bg: #FDE7E4;
 
-      /* Source / Sponsor Colours */
-      --src-wellknown: #B9A6FF;
-      --src-mcp: #7FD1FF;
-      --src-sandcovery: #2DD4BF;
-      --src-boxlite: #FFB38A;
-      --src-owner: #7EE0A8;
+      /* Kattha Brown Board & Phone Bezel */
+      --board: #2B1912;
+      --board-2: #3A2318;
+      --board-line: #4D3022;
+      --board-text: #FCEFE3;
+      --board-muted: #CDB3A1;
+      --board-success: #6EE7A8;
+      --board-danger: #FCA5A5;
 
-      /* Mini Shop Card (Ultramarine Enamel) */
-      --fascia: #1F3A93;
-      --fascia-2: #172C70;
-      --fascia-text: #FFFDF7;
+      /* Source / Sponsor Colours on Kattha Board */
+      --src-wellknown: #FFB59E;
+      --src-mcp: #FFD27A;
+      --src-sandcovery: #8FE0C4;
+      --src-boxlite: #FFC38A;
+      --src-owner: #B5EFC0;
+      --src-receipt: #E9C2FF;
+
+      /* Sponsor Colours Darkened for AA on White */
+      --src-wellknown-light: #B4441F;
+      --src-sandcovery-light: #0F766E;
+      --src-boxlite-light: #B45309;
+
+      /* Mini Shop Card (Kattha-Brown Painted Fascia with Saffron Lettering) */
+      --fascia: #3A2318;
+      --fascia-2: #2B1912;
+      --fascia-ink: #F5B316;
+      --fascia-facts: #FCEFE3;
 
       /* WhatsApp Phone Mirror */
       --wa-header: #0B5C4B;
-      --wa-bg: #ECE7DF;
-      --wa-in: #D8F5C8;
+      --wa-bg: #EFE4D4;
+      --wa-in: #DCF5C9;
       --wa-out: #FFFFFF;
 
       /* Type & Motion */
@@ -92,8 +111,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       --font-wordmark: "Rozha One", Georgia, serif;
       --ease-out: cubic-bezier(.22, 1, .36, 1);
       --ease-spring: cubic-bezier(.34, 1.4, .64, 1);
-      --top-catch: inset 0 1px 0 rgba(255, 255, 255, 0.05);
-      --elevated-shadow: 0 30px 60px -24px rgba(0, 0, 0, 0.55);
+      --sign-shadow: 6px 6px 0 #F5A511;
+      --sign-shadow-sm: 4px 4px 0 #F5A511;
+      --elevated-shadow: 0 24px 48px -20px rgba(38, 23, 17, 0.28);
     }
 
     *, *::before, *::after { box-sizing: border-box; }
@@ -108,8 +128,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       -webkit-font-smoothing: antialiased;
       font-variant-numeric: tabular-nums;
     }
-    a { color: var(--accent-2); text-decoration: none; text-underline-offset: 2px; }
-    a:hover { text-decoration: underline; }
+    a { color: var(--primary); text-decoration: none; text-underline-offset: 2px; }
+    a:hover { color: var(--primary-hover); text-decoration: underline; }
     code {
       font-family: var(--font-mono);
       font-size: 12.5px;
@@ -117,7 +137,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       overflow-wrap: anywhere;
     }
     :focus-visible {
-      outline: 2px solid var(--accent-2);
+      outline: 2px solid #C2410C;
       outline-offset: 2px;
     }
     .sr-only {
@@ -145,7 +165,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       top: 0;
       z-index: 50;
       height: 56px;
-      background: rgba(11, 22, 38, 0.88);
+      background: rgba(251, 244, 234, 0.94);
       backdrop-filter: blur(12px);
       -webkit-backdrop-filter: blur(12px);
       border-bottom: 1px solid var(--line);
@@ -167,11 +187,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       font-family: var(--font-wordmark);
       font-size: 22px;
       line-height: 1;
-      color: var(--accent);
+      color: var(--primary);
       letter-spacing: 0.01em;
       text-decoration: none;
       flex-shrink: 0;
     }
+    .wordmark:hover { color: var(--primary-hover); text-decoration: none; }
     .demo-pill {
       display: inline-flex;
       align-items: center;
@@ -207,7 +228,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       font-weight: 500;
     }
     .proof-link-item a:hover {
-      color: var(--text);
+      color: var(--primary);
     }
     .icon-copy-btn {
       display: inline-flex;
@@ -276,10 +297,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       top: calc(100% + 6px);
       min-width: 220px;
       background: var(--surface);
-      border: 1px solid var(--line-strong);
+      border: 2px solid var(--text);
       border-radius: 12px;
       padding: 8px;
-      box-shadow: var(--elevated-shadow);
+      box-shadow: var(--sign-shadow-sm);
       display: flex;
       flex-direction: column;
       gap: 4px;
@@ -298,7 +319,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       background: var(--bg-2);
       border-bottom: 1px solid var(--line);
       font-size: 12px;
-      color: var(--muted);
+      color: var(--text-2);
     }
     .demo-banner-inner {
       display: flex;
@@ -336,7 +357,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       font-weight: 500;
       transition: background-color 120ms ease, border-color 120ms ease, transform 80ms ease;
     }
-    .btn-ghost:hover:not(:disabled) { background: var(--surface-2); border-color: #416291; }
+    .btn-ghost:hover:not(:disabled) { background: var(--surface-2); border-color: var(--text); }
     .btn-ghost:active:not(:disabled) { transform: translateY(1px); }
     .btn-ghost:disabled { opacity: 0.5; cursor: not-allowed; }
 
@@ -355,7 +376,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       font-weight: 500;
       transition: background-color 120ms ease, border-color 120ms ease, transform 80ms ease;
     }
-    .btn-secondary:hover:not(:disabled) { background: var(--surface-2); border-color: #416291; }
+    .btn-secondary:hover:not(:disabled) { background: var(--surface-2); border-color: var(--text); }
     .btn-secondary:active:not(:disabled) { transform: translateY(1px); }
     .btn-secondary:disabled { opacity: 0.5; cursor: not-allowed; }
 
@@ -366,16 +387,16 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       min-height: 28px;
       padding: 3px 8px;
       border-radius: 4px;
-      border: 1px solid var(--line);
-      background: var(--bg-2);
-      color: var(--text-2);
+      border: 1px solid var(--line-strong);
+      background: var(--surface-2);
+      color: var(--text);
       font-size: 12px;
       font-weight: 500;
-      transition: background-color 120ms ease, color 120ms ease;
+      transition: background-color 120ms ease, color 120ms ease, border-color 120ms ease;
     }
-    .btn-copy:hover { background: var(--surface-2); color: var(--text); }
+    .btn-copy:hover { background: var(--bg-2); border-color: var(--text); }
 
-    /* Primary Marigold CTA with 5s conic shimmer border (only infinite decorative animation) */
+    /* Primary Vermilion CTA with 5s saffron/vermilion conic shimmer border */
     @property --shimmer-angle {
       syntax: "<angle>";
       initial-value: 0deg;
@@ -384,9 +405,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     .cta-shimmer-wrap {
       position: relative;
       display: inline-flex;
-      padding: 1.5px;
-      border-radius: 9px;
-      background: conic-gradient(from var(--shimmer-angle), var(--accent) 0deg, #FFE49E 50deg, var(--accent) 110deg, #B57D05 240deg, var(--accent) 360deg);
+      padding: 2px;
+      border-radius: 10px;
+      background: conic-gradient(from var(--shimmer-angle), #F5A511 0deg, #FFD27A 55deg, #C2410C 135deg, #9A3412 240deg, #F5A511 360deg);
     }
     .cta-shimmer-wrap.is-running {
       background: var(--line-strong);
@@ -400,14 +421,14 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       padding: 8px 16px;
       border-radius: 8px;
       border: none;
-      background: var(--accent);
-      color: var(--accent-ink);
+      background: var(--primary);
+      color: #FFFFFF;
       font-size: 14px;
       font-weight: 600;
-      transition: filter 120ms ease, transform 80ms ease;
+      transition: background-color 120ms ease, transform 80ms ease;
       white-space: nowrap;
     }
-    .btn-primary-marigold:hover:not(:disabled) { filter: brightness(1.06); }
+    .btn-primary-marigold:hover:not(:disabled) { background: var(--primary-hover); }
     .btn-primary-marigold:active:not(:disabled) { transform: translateY(1px); }
     .btn-primary-marigold:disabled { opacity: 0.6; cursor: not-allowed; }
 
@@ -446,14 +467,14 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       max-width: 720px;
     }
 
-    /* Elevated Hero Board with pointer spotlight */
+    /* Elevated Hero Board with pointer spotlight & hand-painted sign shadow */
     .hero-board {
       position: relative;
       background: var(--surface);
-      border: 1px solid var(--line-strong);
+      border: 2px solid #261711;
       border-radius: 16px;
       padding: 20px 24px;
-      box-shadow: var(--top-catch), var(--elevated-shadow);
+      box-shadow: var(--sign-shadow);
       overflow: hidden;
       --mx: 50%;
       --my: 50%;
@@ -463,7 +484,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       position: absolute;
       inset: 0;
       pointer-events: none;
-      background: radial-gradient(360px circle at var(--mx) var(--my), rgba(110, 168, 255, 0.11), transparent 70%);
+      background: radial-gradient(360px circle at var(--mx) var(--my), rgba(245, 165, 17, 0.12), transparent 70%);
       opacity: 0;
       transition: opacity 200ms ease-out;
     }
@@ -488,10 +509,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     .photo-frame {
       display: block;
       padding: 6px;
-      background: #FFFDF7;
+      background: #FFFFFF;
       border-radius: 8px;
-      border: 1px solid rgba(255, 255, 255, 0.25);
-      box-shadow: 0 12px 24px -10px rgba(0, 0, 0, 0.55);
+      border: 2px solid #261711;
+      box-shadow: 4px 4px 0 #F5A511;
       transform: rotate(-2deg);
       transition: transform 200ms var(--ease-out);
     }
@@ -550,7 +571,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       left: -50%;
       right: 50%;
       height: 2px;
-      background: var(--success);
+      background: var(--primary);
       transform: scaleX(0);
       transform-origin: left center;
       transition: transform 420ms var(--ease-out);
@@ -562,7 +583,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       transform: scaleX(1);
     }
     .pipe-step[data-state="active"]::after {
-      background: linear-gradient(90deg, var(--success) 0%, var(--accent) 100%);
+      background: linear-gradient(90deg, var(--primary) 0%, var(--accent) 100%);
     }
 
     .pipe-packet {
@@ -573,7 +594,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       width: 28px;
       height: 6px;
       border-radius: 4px;
-      background: linear-gradient(90deg, transparent, var(--accent), #FFFDF7);
+      background: linear-gradient(90deg, transparent, var(--accent), #FFFFFF);
       z-index: 2;
       pointer-events: none;
     }
@@ -588,7 +609,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       width: 24px;
       height: 24px;
       border-radius: 50%;
-      background: var(--bg-2);
+      background: var(--surface-2);
       border: 2px solid var(--line-strong);
       display: flex;
       align-items: center;
@@ -596,25 +617,26 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       transition: background-color 220ms ease, border-color 220ms ease, box-shadow 220ms ease;
     }
     .pipe-step[data-state="active"] .pipe-node {
-      border-color: var(--accent-2);
-      box-shadow: 0 0 0 4px rgba(110, 168, 255, 0.22);
+      background: var(--accent);
+      border-color: #261711;
+      box-shadow: 0 0 0 4px rgba(245, 165, 17, 0.25);
     }
     .pipe-step[data-state="active"] .pipe-node::after {
       content: "";
       width: 8px;
       height: 8px;
       border-radius: 50%;
-      background: var(--accent);
+      background: #261711;
     }
     .pipe-step[data-state="done"] .pipe-node {
-      background: var(--success);
-      border-color: var(--success);
-      color: var(--bg);
+      background: var(--primary);
+      border-color: var(--primary);
+      color: #FFFFFF;
     }
     .pipe-step[data-state="error"] .pipe-node {
       background: var(--danger);
       border-color: var(--danger);
-      color: var(--bg);
+      color: #FFFFFF;
     }
     .pipe-tick {
       width: 13px;
@@ -645,17 +667,17 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       color: var(--muted);
       line-height: 1.2;
     }
-    .pipe-sponsor[data-src="sandcovery"] { color: var(--src-sandcovery); }
-    .pipe-sponsor[data-src="boxlite"] { color: var(--src-boxlite); }
-    .pipe-sponsor[data-src="wellknown"] { color: var(--src-wellknown); }
+    .pipe-sponsor[data-src="sandcovery"] { color: var(--src-sandcovery-light); font-weight: 500; }
+    .pipe-sponsor[data-src="boxlite"] { color: var(--src-boxlite-light); font-weight: 500; }
+    .pipe-sponsor[data-src="wellknown"] { color: var(--src-wellknown-light); font-weight: 500; }
 
-    /* Right: Mini Live-Shop Card */
+    /* Right: Mini Live-Shop Card (Kattha-Brown Fascia Colours) */
     .mini-shop-card {
       background: linear-gradient(180deg, var(--fascia) 0%, var(--fascia-2) 100%);
-      border: 1px solid rgba(255, 253, 247, 0.24);
+      border: 2px solid #261711;
       border-radius: 12px;
       padding: 14px 16px;
-      color: var(--fascia-text);
+      color: var(--fascia-ink);
       display: flex;
       flex-direction: column;
       gap: 10px;
@@ -670,9 +692,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       font-family: var(--font-wordmark);
       font-size: 20px;
       line-height: 1.1;
-      color: var(--fascia-text);
+      color: var(--fascia-ink);
       padding-bottom: 6px;
-      border-bottom: 2px solid var(--accent);
+      border-bottom: 2px solid #E0561B;
     }
     .mini-wk-flag {
       display: inline-flex;
@@ -680,24 +702,24 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       gap: 5px;
       padding: 2px 7px;
       border-radius: 4px;
-      background: rgba(11, 22, 38, 0.45);
-      border: 1px solid rgba(185, 166, 255, 0.45);
-      color: var(--src-wellknown);
+      background: #F5B316;
+      border: 1px solid #F5B316;
+      color: #261711;
       font-size: 12px;
-      font-weight: 500;
+      font-weight: 600;
       white-space: nowrap;
       text-decoration: none;
     }
-    .mini-wk-flag:hover { color: #FFFFFF; text-decoration: none; }
+    .mini-wk-flag:hover { background: #FFD27A; border-color: #FFD27A; color: #261711; text-decoration: none; }
     .mini-mcp-box {
-      background: rgba(11, 22, 38, 0.45);
-      border: 1px solid rgba(255, 253, 247, 0.16);
+      background: var(--board);
+      border: 1px solid var(--board-line);
       border-radius: 8px;
       padding: 8px 10px;
     }
     .mini-mcp-label {
       font-size: 12px;
-      color: #B7C3D6;
+      color: var(--board-muted);
       margin-bottom: 2px;
     }
     .mini-mcp-url {
@@ -717,8 +739,16 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       font-size: 12px;
     }
     .mini-shop-actions a {
-      color: var(--fascia-text);
-      font-weight: 500;
+      color: var(--fascia-facts);
+      font-weight: 600;
+    }
+    .mini-shop-card .btn-copy {
+      background: #FFF8EE;
+      border: 1px solid #261711;
+      color: #261711;
+    }
+    .mini-shop-card .btn-copy:hover {
+      background: #FFFFFF;
     }
     .mini-proof-row {
       display: flex;
@@ -727,7 +757,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       font-size: 12px;
     }
     .mini-proof-row a {
-      color: #D0DCF0;
+      color: var(--fascia-facts);
+      font-weight: 500;
     }
 
     /* Command Strip directly below Hero Board */
@@ -738,7 +769,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       gap: 12px;
       align-items: center;
       padding: 12px 16px;
-      border: 1px solid var(--line);
+      border: 1px solid var(--line-strong);
       border-radius: 12px;
       background: var(--bg-2);
     }
@@ -762,27 +793,27 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       padding: 8px 12px;
       border: 1px solid var(--line-strong);
       border-radius: 8px;
-      background: var(--bg);
+      background: var(--surface);
       color: var(--text);
       font-family: var(--font-sans);
       font-size: 14px;
     }
     .cmd-caller input[type="text"]:focus {
       outline: none;
-      border-color: var(--accent-2);
-      box-shadow: 0 0 0 2px rgba(110, 168, 255, 0.25);
+      border-color: var(--primary);
+      box-shadow: 0 0 0 2px rgba(194, 65, 12, 0.22);
     }
     .cmd-approve {
       display: flex;
       align-items: center;
       gap: 8px;
       padding-left: 12px;
-      border-left: 1px solid var(--line);
+      border-left: 1px solid var(--line-strong);
     }
     .cmd-approve.step-attention .quick-btn#try-quick-1 {
       background: var(--accent);
       color: var(--accent-ink);
-      border-color: var(--accent);
+      border-color: #261711;
     }
     .cmd-status-bar {
       margin-top: 10px;
@@ -807,10 +838,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       background: var(--success);
       flex-shrink: 0;
     }
-    .status-chip.pending { color: var(--warn); }
+    .status-chip.pending { color: var(--warn-text); }
     .status-chip.pending::before { background: var(--warn); }
-    .status-chip.running { color: var(--accent-2); }
-    .status-chip.running::before { background: var(--accent-2); }
+    .status-chip.running { color: var(--primary); }
+    .status-chip.running::before { background: var(--primary); }
     .upload-inline {
       display: inline-flex;
       align-items: center;
@@ -824,13 +855,13 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       padding: 8px 12px;
       border-radius: 8px;
       border: 1px solid var(--line-strong);
-      background: transparent;
+      background: var(--surface);
       color: var(--text-2);
       font-size: 13px;
       font-weight: 500;
       cursor: pointer;
     }
-    .upload-label-btn:hover { background: var(--surface-2); color: var(--text); }
+    .upload-label-btn:hover { background: var(--surface-2); color: var(--text); border-color: var(--text); }
 
     /* 3. Workbench (7 cols stream / 5 cols fixed-360px sticky phone) */
     .workbench-section {
@@ -856,23 +887,27 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       justify-content: center;
     }
 
-    /* Live Agent Event Stream (--bg-2 + 24px radial dot grid) */
+    /* Live Agent Event Stream (Kattha Brown Board + 24px radial dot grid at 7% #FCEFE3) */
     .stream-shell {
       position: relative;
-      background-color: var(--bg-2);
-      border: 1px solid var(--line);
+      background-color: var(--board);
+      color: var(--board-text);
+      border: 2px solid #261711;
       border-radius: 12px;
       overflow: hidden;
       display: flex;
       flex-direction: column;
       height: 440px;
     }
+    .stream-shell code {
+      color: var(--board-text);
+    }
     .stream-shell::before {
       content: "";
       position: absolute;
       inset: 0;
       pointer-events: none;
-      background-image: radial-gradient(rgba(238, 242, 248, 0.07) 1px, transparent 1px);
+      background-image: radial-gradient(rgba(252, 239, 227, 0.07) 1px, transparent 1px);
       background-size: 24px 24px;
       -webkit-mask-image: radial-gradient(ellipse at 50% 45%, black 35%, transparent 90%);
       mask-image: radial-gradient(ellipse at 50% 45%, black 35%, transparent 90%);
@@ -882,8 +917,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       z-index: 1;
       height: 42px;
       padding: 0 14px;
-      background: var(--surface);
-      border-bottom: 1px solid var(--line);
+      background: var(--board-2);
+      border-bottom: 1px solid var(--board-line);
       display: flex;
       align-items: center;
       justify-content: space-between;
@@ -905,7 +940,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     .stream-title {
       font-size: 13px;
       font-weight: 600;
-      color: var(--text);
+      color: var(--board-text);
       white-space: nowrap;
       overflow: hidden;
       text-overflow: ellipsis;
@@ -915,14 +950,14 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       align-items: center;
       gap: 10px;
       font-size: 12px;
-      color: var(--muted);
+      color: var(--board-muted);
     }
     .stream-live-pill {
       padding: 2px 7px;
       border-radius: 4px;
-      background: var(--surface-2);
-      border: 1px solid var(--line);
-      color: var(--text-2);
+      background: var(--board);
+      border: 1px solid var(--board-line);
+      color: var(--board-text);
       font-size: 12px;
       font-weight: 500;
     }
@@ -942,7 +977,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     .c-line {
       position: relative;
       padding: 7px 10px 7px 12px;
-      border-left: 3px solid var(--line-strong);
+      border-left: 3px solid var(--board-line);
       border-radius: 4px;
       background: transparent;
       overflow-wrap: anywhere;
@@ -952,7 +987,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     .c-line[data-source="sandcovery"] { border-left-color: var(--src-sandcovery); }
     .c-line[data-source="boxlite"] { border-left-color: var(--src-boxlite); }
     .c-line[data-source="owner"] { border-left-color: var(--src-owner); }
-    .c-line[data-source="error"] { border-left-color: var(--danger); }
+    .c-line[data-source="receipt"] { border-left-color: var(--src-receipt); }
+    .c-line[data-source="error"] { border-left-color: var(--board-danger); }
 
     .c-row-head {
       display: flex;
@@ -962,7 +998,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     }
     .c-time {
       font-size: 12px;
-      color: var(--muted);
+      color: var(--board-muted);
       flex-shrink: 0;
     }
     .c-tag {
@@ -971,8 +1007,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       border-radius: 4px;
       font-size: 11px;
       font-weight: 500;
-      background: var(--surface-2);
-      color: var(--text-2);
+      background: var(--board-2);
+      color: var(--board-text);
       flex-shrink: 0;
     }
     .c-line[data-source="wellknown"] .c-tag { color: var(--src-wellknown); }
@@ -980,25 +1016,26 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     .c-line[data-source="sandcovery"] .c-tag { color: var(--src-sandcovery); }
     .c-line[data-source="boxlite"] .c-tag { color: var(--src-boxlite); }
     .c-line[data-source="owner"] .c-tag { color: var(--src-owner); }
-    .c-line[data-source="error"] .c-tag { color: var(--danger); }
-    .c-tag.ours { color: var(--success); border: 1px solid rgba(60, 203, 127, 0.35); }
+    .c-line[data-source="receipt"] .c-tag { color: var(--src-receipt); }
+    .c-line[data-source="error"] .c-tag { color: var(--board-danger); }
+    .c-tag.ours { color: var(--board-success); border: 1px solid rgba(110, 231, 168, 0.4); }
     .c-body {
-      color: var(--text);
+      color: var(--board-text);
       flex: 1;
       min-width: 0;
     }
     .c-sub {
       margin-top: 4px;
       padding-left: 10px;
-      border-left: 1px solid var(--line);
-      color: var(--text-2);
+      border-left: 1px solid var(--board-line);
+      color: var(--board-muted);
       font-size: 12px;
     }
     .c-expand {
       background: transparent;
       border: none;
       padding: 0 4px;
-      color: var(--accent-2);
+      color: var(--src-mcp);
       font-family: var(--font-mono);
       font-size: 12px;
       cursor: pointer;
@@ -1007,28 +1044,32 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     .stream-empty {
       margin: auto 0;
       text-align: center;
-      color: var(--muted);
+      color: var(--board-muted);
       font-family: var(--font-sans);
       font-size: 14px;
       padding: 24px 16px;
     }
+    .stream-shell .skeleton {
+      background: linear-gradient(90deg, var(--board-2) 25%, var(--board-line) 50%, var(--board-2) 75%);
+      background-size: 200% 100%;
+    }
 
-    /* Fixed 360px Realistic Phone Mirror */
+    /* Fixed 360px Realistic Phone Mirror (Kattha Brown Bezel) */
     .phone-frame {
       width: 360px;
       max-width: 100%;
-      background: var(--surface);
-      border: 8px solid var(--surface-2);
-      outline: 1px solid var(--line-strong);
+      background: var(--board);
+      border: 8px solid var(--board-2);
+      outline: 2px solid #261711;
       border-radius: 36px;
       overflow: hidden;
-      box-shadow: var(--top-catch), var(--elevated-shadow);
+      box-shadow: var(--elevated-shadow);
       display: flex;
       flex-direction: column;
     }
     .wa-topbar {
       background: var(--wa-header);
-      color: #FFFDF7;
+      color: #FFF8EE;
       padding: 12px 14px;
       display: flex;
       align-items: center;
@@ -1046,13 +1087,13 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       height: 34px;
       border-radius: 50%;
       background: var(--fascia);
-      color: #FFFDF7;
+      color: var(--fascia-ink);
       font-family: var(--font-wordmark);
       font-size: 15px;
       display: flex;
       align-items: center;
       justify-content: center;
-      border: 1.5px solid var(--accent);
+      border: 1.5px solid #261711;
       flex-shrink: 0;
     }
     .wa-name {
@@ -1065,18 +1106,22 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     }
     .wa-status {
       font-size: 12px;
-      color: #CDEAE2;
+      color: #D6EFE6;
     }
     .chat-log {
       height: 330px;
       padding: 12px;
       background: var(--wa-bg);
-      background-image: radial-gradient(rgba(20, 33, 61, 0.06) 1px, transparent 1px);
+      background-image: radial-gradient(rgba(38, 23, 17, 0.06) 1px, transparent 1px);
       background-size: 16px 16px;
       overflow-y: auto;
       display: flex;
       flex-direction: column;
       gap: 8px;
+    }
+    .chat-log .skeleton {
+      background: linear-gradient(90deg, var(--line) 25%, #FFF8EE 50%, var(--line) 75%);
+      background-size: 200% 100%;
     }
     .msg {
       position: relative;
@@ -1087,8 +1132,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       white-space: pre-wrap;
       font-size: 13px;
       line-height: 1.4;
-      color: #0B1626;
-      box-shadow: 0 1px 2px rgba(11, 22, 38, 0.12);
+      color: #261711;
+      box-shadow: 0 1px 2px rgba(38, 23, 17, 0.12);
       overflow-wrap: anywhere;
     }
     .msg.in {
@@ -1108,7 +1153,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       right: 8px;
       bottom: 3px;
       font-size: 11px;
-      color: #3B4458;
+      color: #563F31;
       display: inline-flex;
       align-items: center;
       gap: 3px;
@@ -1119,35 +1164,35 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       grid-template-columns: repeat(3, minmax(0, 1fr));
       gap: 6px;
       padding: 8px 10px;
-      background: #F5F1E6;
-      border-top: 1px solid #DFD8C8;
+      background: var(--bg-2);
+      border-top: 1px solid var(--line-strong);
     }
     .quick-btn {
       min-height: 36px;
       min-width: 44px;
       padding: 5px 10px;
       border-radius: 8px;
-      border: 1px solid #CFC6B4;
-      background: #FFFFFF;
-      color: #14213D;
+      border: 1px solid var(--line-strong);
+      background: var(--surface);
+      color: var(--text);
       font-size: 12px;
       font-weight: 600;
       transition: background-color 120ms ease, transform 80ms ease;
     }
-    .quick-btn:hover { background: #EFEAE0; }
+    .quick-btn:hover { background: var(--surface-2); border-color: var(--text); }
     .quick-btn:active { transform: translateY(1px); }
     .quick-btn.highlight {
       background: var(--accent);
       color: var(--accent-ink);
-      border-color: #D4960E;
+      border-color: #261711;
     }
     .chat-form {
       display: flex;
       flex-direction: column;
       gap: 6px;
       padding: 8px 10px 10px;
-      background: #FFFFFF;
-      border-top: 1px solid #DFD8C8;
+      background: var(--surface);
+      border-top: 1px solid var(--line-strong);
     }
     .chat-input-row {
       display: flex;
@@ -1159,10 +1204,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       min-width: 0;
       min-height: 38px;
       padding: 7px 10px;
-      border: 1px solid #CFC6B4;
+      border: 1px solid var(--line-strong);
       border-radius: 8px;
-      background: #FFFDF7;
-      color: #14213D;
+      background: #FFF8EE;
+      color: var(--text);
       font-family: var(--font-sans);
       font-size: 14px;
     }
@@ -1171,19 +1216,19 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       padding: 7px 12px;
       border: none;
       border-radius: 8px;
-      background: var(--fascia);
-      color: #FFFDF7;
+      background: var(--primary);
+      color: #FFFFFF;
       font-size: 13px;
       font-weight: 600;
     }
-    .chat-input-row button:hover { background: var(--fascia-2); }
+    .chat-input-row button:hover { background: var(--primary-hover); }
     .chat-attach-row {
       display: flex;
       align-items: center;
       justify-content: space-between;
       gap: 8px;
       font-size: 12px;
-      color: #5D6678;
+      color: var(--text-2);
     }
     .attach-label {
       display: inline-flex;
@@ -1191,9 +1236,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       gap: 5px;
       padding: 4px 8px;
       border-radius: 6px;
-      border: 1px solid #DFD8C8;
-      background: #F5F1E6;
-      color: #14213D;
+      border: 1px solid var(--line-strong);
+      background: var(--surface-2);
+      color: var(--text);
       font-size: 12px;
       font-weight: 500;
       cursor: pointer;
@@ -1221,10 +1266,10 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     /* Elevated Surface #3: Sandcovery Report Panel */
     .sandcovery-panel {
       background: var(--surface);
-      border: 1px solid var(--line);
+      border: 2px solid #261711;
       border-radius: 12px;
       padding: 20px;
-      box-shadow: var(--top-catch);
+      box-shadow: var(--sign-shadow-sm);
     }
     .section-head {
       display: flex;
@@ -1250,7 +1295,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       font-size: 12px;
       font-weight: 600;
       background: var(--success-bg);
-      color: var(--success);
+      color: var(--success-text);
     }
     .score-pill.fail {
       background: var(--danger-bg);
@@ -1281,7 +1326,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       border-radius: 8px;
       border-left: 3px solid var(--warn);
       background: var(--warn-bg);
-      color: var(--warn);
+      color: var(--warn-text);
       font-size: 13px;
       font-weight: 500;
     }
@@ -1342,14 +1387,14 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       font-weight: 600;
     }
     .inline-list-row.is-warn b,
-    .inline-list-row.is-warn span { color: var(--warn); }
+    .inline-list-row.is-warn span { color: var(--warn-text); }
     .inline-list-row.is-fail b,
     .inline-list-row.is-fail span { color: var(--danger); }
 
     .progress-stream {
       padding: 12px;
-      border-left: 3px solid var(--src-sandcovery);
-      background: var(--bg-2);
+      border-left: 3px solid var(--src-sandcovery-light);
+      background: var(--surface-2);
       border-radius: 8px;
       margin-bottom: 12px;
       font-size: 13px;
@@ -1412,8 +1457,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       letter-spacing: 0.03em;
       transition: background-color 200ms ease, color 200ms ease;
     }
-    .pill-pending { background: var(--warn-bg); color: var(--warn); }
-    .pill-confirmed { background: var(--success-bg); color: var(--success); }
+    .pill-pending { background: var(--warn-bg); color: var(--warn-text); }
+    .pill-confirmed { background: var(--success-bg); color: var(--success-text); }
     .pill-declined { background: var(--danger-bg); color: var(--danger); }
 
     .empty-state {
@@ -1427,7 +1472,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     .skeleton {
       height: 14px;
       border-radius: 4px;
-      background: linear-gradient(90deg, var(--surface) 25%, var(--surface-2) 50%, var(--surface) 75%);
+      background: linear-gradient(90deg, var(--bg-2) 25%, var(--surface-2) 50%, var(--bg-2) 75%);
       background-size: 200% 100%;
     }
 
@@ -1443,22 +1488,22 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       max-width: min(340px, calc(100vw - 32px));
     }
     .toast {
-      background: var(--surface-2);
+      background: var(--surface);
       color: var(--text);
-      border: 1px solid var(--line-strong);
-      border-left: 3px solid var(--success);
+      border: 2px solid #261711;
+      border-left: 4px solid var(--success);
       border-radius: 8px;
       padding: 10px 14px;
       font-size: 13px;
       font-weight: 500;
-      box-shadow: var(--elevated-shadow);
+      box-shadow: var(--sign-shadow-sm);
     }
     .toast.toast-error { border-left-color: var(--danger); }
 
     .modal-backdrop {
       position: fixed;
       inset: 0;
-      background: rgba(11, 22, 38, 0.72);
+      background: rgba(38, 23, 17, 0.65);
       display: flex;
       align-items: center;
       justify-content: center;
@@ -1468,12 +1513,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
     .modal-backdrop[hidden] { display: none; }
     .modal-card {
       background: var(--surface);
-      border: 1px solid var(--line-strong);
+      border: 2px solid #261711;
       border-radius: 12px;
       max-width: 420px;
       width: 100%;
       padding: 20px;
-      box-shadow: var(--elevated-shadow);
+      box-shadow: var(--sign-shadow);
     }
     .modal-card h3 {
       margin: 0 0 6px;
@@ -1554,7 +1599,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       }
       @keyframes row-enter { from { opacity: 0; transform: translateY(8px); } to { opacity: 1; transform: translateY(0); } }
       @keyframes rule-flash { 0% { border-left-width: 3px; } 35% { border-left-width: 6px; } 100% { border-left-width: 3px; } }
-      @keyframes newest-fade { 0% { background: var(--surface-2); } 100% { background: transparent; } }
+      @keyframes newest-fade { 0% { background: var(--board-2); } 100% { background: transparent; } }
       @keyframes bubble-in { from { opacity: 0; transform: scale(0.96); } to { opacity: 1; transform: scale(1); } }
       @keyframes draw-tick { to { stroke-dashoffset: 0; } }
       @keyframes confirm-ring {
@@ -2217,7 +2262,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         ).join('');
         progressHtml = `
           <div class="progress-stream">
-            <div style="font-weight:600;color:var(--src-sandcovery);margin-bottom:4px">Live Staging Progress (${esc(stgProgress.status || 'running')})</div>
+            <div style="font-weight:600;color:var(--src-sandcovery-light);margin-bottom:4px">Live Staging Progress (${esc(stgProgress.status || 'running')})</div>
             ${evts || '<div>Starting staging...</div>'}
           </div>`;
       }
@@ -2478,7 +2523,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         const lv = r.localVerified || {};
         const wkVer = r.wellknownVerify && typeof r.wellknownVerify.verified === 'boolean' ? ` Wellknown verified=${r.wellknownVerify.verified}` : '';
         const wkId = r.wellknownSubmit && r.wellknownSubmit.id ? ` id=${r.wellknownSubmit.id}` : '';
-        return wrap('wellknown', 'Receipt', `Ed25519 hash <code>${esc((r.hash || '').slice(0, 16))}...</code> requester=${lv.requester} provider=${lv.provider}${esc(wkVer)}${esc(wkId)}`);
+        return wrap('receipt', 'Receipt', `Ed25519 hash <code>${esc((r.hash || '').slice(0, 16))}...</code> requester=${lv.requester} provider=${lv.provider}${esc(wkVer)}${esc(wkId)}`);
       }
       if (evt.type === 'error') {
         return wrap('error', 'Error', esc(evt.detail || 'Caller run failed'));

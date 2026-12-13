@@ -1,18 +1,18 @@
 {
   "calls": [
     {
+      "name": "get_price",
+      "args": {
+        "variant": "Gents",
+        "service_id": "haircut-gents-ladies",
+        "start": "2026-12-14T18:00:00+05:30"
+      }
+    },
+    {
       "name": "check_slots",
       "args": {
         "service_id": "haircut-gents-ladies",
         "date": "2026-12-14"
-      }
-    },
-    {
-      "name": "get_price",
-      "args": {
-        "service_id": "haircut-gents-ladies",
-        "start": "2026-12-14T18:00:00+05:30",
-        "variant": "Gents"
       }
     }
   ],
@@ -25,12 +25,13 @@
         "executable_code": null,
         "file_data": null,
         "function_call": {
-          "id": "call_8397695731958409899",
+          "id": "call_4538578774709788664",
           "args": {
+            "variant": "Gents",
             "service_id": "haircut-gents-ladies",
-            "date": "2026-12-14"
+            "start": "2026-12-14T18:00:00+05:30"
           },
-          "name": "check_slots",
+          "name": "get_price",
           "partial_args": null,
           "will_continue": null
         },
@@ -38,7 +39,7 @@
         "inline_data": null,
         "text": null,
         "thought": null,
-        "thought_signature": "EqQBCqEBAVjVB3uts6hTFaIX1A6WTkDOr3MArfgj7a3ZRh_q1czZpv7XAGGUBdgyRgERtTJxS_CZUxXpIZM9Qq0R0KSBcpn-E_GKnPpr1JL7QclQS6FUN5FEOUcTKjEbJBXiLh2ZkaRqw_mOYRE-8YALWoD7Zyr4J7na3_3eN1fv7vQ8o9K18vINoUF_lGAy7fILmL3wLyWR5b91asHNg0F1od_lAVg=",
+        "thought_signature": "EvQCCvECAVjVB3uYzkGb71XQ-tMQrJfNhh9JoNNdGyG3uKAjzt0hVxbEnkc6cQYvHfrEMH91W1akObsBalsCM3KN01d1xCHLGQawwkOIsHr2sOsn7WcZZI8Uf8-vYw-rQsEOZ6F1-pJ2rz9A49YJS2Y6nqrDkMjwGJ7qIltWhGqZeU72bHMh0AQDJoZGLbvLDg-1YVwx2EsK-3t5usy8X7RiD1G7k7H1Wzn7jPfX4MHz2cZM6BGu0kirRgLFa1uwBB4ZnE1MUudvJVxk-NJo3R31cMwqb_ye5wT7NJaEKX74HYaqzYguwPK4jr5JnSdSJP1mFq0gd2rjJQ6It35a0VcS5c4FRSNDEICKgEnzcJwvBu6Pbjy15zuuFUqlAPzVSrM0NJfckwqBBcugfQKt076Dg7iYVkTKUeylUgeNnjMKTuF_x07lM4UV1CCjGHsH0wSCVTnpt5_FfvHZnRXG2fm816zPHx671pAWzpUhNWhIUWcQv3oT",
         "video_metadata": null,
         "tool_call": null,
         "tool_response": null,
@@ -57,13 +58,12 @@
         "executable_code": null,
         "file_data": null,
         "function_call": {
-          "id": "call_8397695731958409988",
+          "id": "call_4538578774709786519",
           "args": {
             "service_id": "haircut-gents-ladies",
-            "start": "2026-12-14T18:00:00+05:30",
-            "variant": "Gents"
+            "date": "2026-12-14"
           },
-          "name": "get_price",
+          "name": "check_slots",
           "partial_args": null,
           "will_continue": null
         },

@@ -4,10 +4,10 @@
       "name": "request_booking",
       "args": {
         "agent_name": "SignboardCaller",
-        "service_id": "haircut-gents-ladies",
         "customer_name": "Rohan",
         "start": "2026-12-14T18:00:00+05:30",
-        "variant": "Gents"
+        "variant": "Gents",
+        "service_id": "haircut-gents-ladies"
       }
     }
   ],
@@ -20,13 +20,13 @@
         "executable_code": null,
         "file_data": null,
         "function_call": {
-          "id": "call_15052534160030473115",
+          "id": "call_532107736348714226",
           "args": {
             "agent_name": "SignboardCaller",
-            "service_id": "haircut-gents-ladies",
             "customer_name": "Rohan",
             "start": "2026-12-14T18:00:00+05:30",
-            "variant": "Gents"
+            "variant": "Gents",
+            "service_id": "haircut-gents-ladies"
           },
           "name": "request_booking",
           "partial_args": null,
@@ -36,7 +36,7 @@
         "inline_data": null,
         "text": null,
         "thought": null,
-        "thought_signature": "EqQBCqEBAVjVB3vHbOsI1jo7uhJE_fYWMniTUmTBPS2cnNl341nRUFHwpB0Y0QolY-Rldp3f6mdv0fmqzZPVymkeZMrNG1cWI1nsSwZm-Ia8COal7oKdaWFfM3-Fvdw5d_6LXFDw13bbKL-LcA-EJEZUide4sWgRQW_MPdPbm5bHteBFm-Rz_xn0jwciBELDB1QGaV1My1szcEd_AVR7n2BdM7sbOMw=",
+        "thought_signature": "EvQBCvEBAVjVB3sP2krTw7xtR_BQ_kfncjrI5GMSFqC6ThuE8k3oojthiyA5s0Wof6eoqDdcKBri1vssNEP9a_JTUM3viORXvgB9V5fJmiLraVTTUPsfmzpC0qQzx1i8mJrOcTdjEkLo2BpeETaUq8VfpCkRAms7Z3sxj7U-tsb6NOIkcQxmUqlqZsfurs5_2goxUIVZZ7ffd8CnnFoR9gCQA8R71JKRPPGAPkZAoPhwgLwrtdMQ6ljt-CUQhyl9IeMt_SkJ-TT8gBcZR_3m0hh-XDssnA9eJJrApvFNbZG6Cx0Y_svmGiAcxYx3WavOr795fwr8OQ==",
         "video_metadata": null,
         "tool_call": null,
         "tool_response": null,

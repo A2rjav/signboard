@@ -232,23 +232,29 @@ def render_booking_page(
   </script>
   <style>
     :root {{
-      --paper: #FFFDF7;
+      --paper: #FFF8EE;
       --surface: #FFFFFF;
-      --soft: #F5F1E6;
-      --ink: #14213D;
-      --body: #3B4458;
-      --muted: #5D6678;
-      --line: #E6E0D2;
-      --fascia: #1F3A93;
-      --fascia-2: #172C70;
-      --fascia-text: #FFFDF7;
-      --marigold: #F2B21B;
-      --signal: #C8102E;
-      --success: #0F7A55;
-      --success-bg: #E6F4EE;
+      --soft: #FCEBD2;
+      --ink: #261711;
+      --body: #4A3529;
+      --muted: #6E5847;
+      --line: #EED9BE;
+      --line-strong: #D8B892;
+      --fascia: #3A2318;
+      --fascia-2: #2B1912;
+      --fascia-ink: #F5B316;
+      --fascia-facts: #FCEFE3;
+      --vermilion: #C2410C;
+      --vermilion-hover: #9A3412;
+      --saffron: #F5A511;
+      --success: #24663F;
+      --success-bg: #E3F3E8;
       --danger: #B42318;
-      --danger-bg: #FDECEC;
-      --footer: #14213D;
+      --danger-bg: #FDE7E4;
+      --footer: #2B1912;
+      --footer-text: #FCEFE3;
+      --footer-muted: #CDB3A1;
+      --footer-link: #FFD27A;
       --font-display: "Rozha One", Georgia, serif;
       --font-sans: "Hind", system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
       --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
@@ -266,7 +272,7 @@ def render_booking_page(
       -webkit-font-smoothing: antialiased;
     }}
     :focus-visible {{
-      outline: 2px solid var(--fascia);
+      outline: 2px solid var(--vermilion);
       outline-offset: 2px;
     }}
     .container {{
@@ -299,7 +305,7 @@ def render_booking_page(
     }}
     .demo-pill {{
       display: inline-block;
-      background: var(--marigold);
+      background: var(--saffron);
       color: var(--ink);
       font-size: 12px;
       font-weight: 600;
@@ -309,37 +315,37 @@ def render_booking_page(
       flex-shrink: 0;
     }}
 
-    /* 2. Ultramarine Enamel Fascia Hero */
+    /* 2. Kattha-Brown Painted-Sign Fascia Hero with Saffron Lettering */
     .fascia-hero {{
       position: relative;
       background: linear-gradient(180deg, var(--fascia) 0%, var(--fascia-2) 100%);
-      color: var(--fascia-text);
+      color: var(--fascia-ink);
       min-height: 296px;
       display: flex;
       align-items: center;
       padding: 40px 0;
+      border-bottom: 2px solid var(--ink);
     }}
     .fascia-hero::before {{
       content: "";
       position: absolute;
       inset: 10px;
-      border: 1px solid rgba(255, 253, 247, 0.25);
+      border: 3px solid rgba(245, 179, 22, 0.45);
       border-radius: 4px;
       pointer-events: none;
     }}
     .fascia-screw {{
       position: absolute;
-      width: 6px;
-      height: 6px;
+      width: 7px;
+      height: 7px;
       border-radius: 50%;
-      background: rgba(255, 253, 247, 0.42);
-      box-shadow: inset 0 1px 1px rgba(20, 33, 61, 0.45);
+      background: rgba(245, 179, 22, 0.45);
       pointer-events: none;
     }}
-    .screw-tl {{ top: 18px; left: 18px; }}
-    .screw-tr {{ top: 18px; right: 18px; }}
-    .screw-bl {{ bottom: 18px; left: 18px; }}
-    .screw-br {{ bottom: 18px; right: 18px; }}
+    .screw-tl {{ top: 20px; left: 20px; }}
+    .screw-tr {{ top: 20px; right: 20px; }}
+    .screw-bl {{ bottom: 20px; left: 20px; }}
+    .screw-br {{ bottom: 20px; right: 20px; }}
     .fascia-inner {{
       position: relative;
       z-index: 1;
@@ -361,20 +367,21 @@ def render_booking_page(
       border-radius: 4px;
       font-size: 13px;
       font-weight: 600;
-      background: rgba(255, 253, 247, 0.14);
-      color: var(--fascia-text);
-      border: 1px solid rgba(255, 253, 247, 0.28);
+      background: #F5B316;
+      color: #261711;
+      border: 1px solid #F5B316;
     }}
     .badge::before {{
       content: "";
       width: 7px;
       height: 7px;
       border-radius: 50%;
-      background: var(--marigold);
+      background: #261711;
       flex-shrink: 0;
     }}
     .badge-muted {{
-      background: rgba(255, 253, 247, 0.12);
+      background: #F5B316;
+      color: #261711;
     }}
     .fascia-title {{
       margin: 0;
@@ -382,7 +389,7 @@ def render_booking_page(
       font-size: 72px;
       font-weight: 400;
       line-height: 1.04;
-      color: var(--fascia-text);
+      color: var(--fascia-ink);
       letter-spacing: -0.01em;
       overflow-wrap: anywhere;
     }}
@@ -390,9 +397,9 @@ def render_booking_page(
       display: block;
       width: 100%;
       max-width: 320px;
-      height: 3px;
+      height: 4px;
       margin: 14px 0 18px;
-      background: var(--marigold);
+      background: #E0561B;
       transform-origin: left center;
     }}
     .fascia-facts {{
@@ -401,15 +408,15 @@ def render_booking_page(
       align-items: center;
       gap: 8px 0;
       font-size: 16px;
-      font-weight: 500;
-      color: var(--fascia-text);
+      font-weight: 600;
+      color: var(--fascia-facts);
     }}
     .fact-item {{
       display: inline-flex;
       align-items: center;
       padding-right: 14px;
       margin-right: 14px;
-      border-right: 1px solid rgba(255, 253, 247, 0.32);
+      border-right: 1px solid rgba(252, 239, 227, 0.25);
     }}
     .fact-item:last-child {{
       padding-right: 0;
@@ -454,8 +461,9 @@ def render_booking_page(
       min-height: 44px;
       padding: 10px 16px;
       border-radius: 8px;
-      background: var(--fascia);
-      color: var(--fascia-text);
+      background: var(--vermilion);
+      color: #FFFFFF;
+      border: 2px solid var(--ink);
       font-size: 16px;
       font-weight: 600;
       text-decoration: none;
@@ -479,12 +487,12 @@ def render_booking_page(
     .alert svg {{ flex-shrink: 0; margin-top: 2px; }}
     .alert-success {{
       background: var(--success-bg);
-      border: 1px solid #96D3B9;
+      border: 1px solid #8CC9A4;
       color: var(--success);
     }}
     .alert-error {{
       background: var(--danger-bg);
-      border: 1px solid #F0B4B0;
+      border: 1px solid #F2B5AF;
       color: var(--danger);
     }}
 
@@ -537,9 +545,9 @@ def render_booking_page(
       min-height: 36px;
       padding: 6px 12px;
       border-radius: 8px;
-      border: 1px solid var(--line);
+      border: 1px solid var(--line-strong);
       background: var(--surface);
-      color: var(--muted);
+      color: var(--body);
       font-family: var(--font-sans);
       font-size: 14px;
       font-weight: 600;
@@ -549,12 +557,12 @@ def render_booking_page(
     .cat-pill:hover {{
       background: var(--soft);
       color: var(--ink);
-      border-color: #CFC6B4;
+      border-color: var(--ink);
     }}
     .cat-pill.active {{
-      background: var(--fascia);
-      border-color: var(--fascia);
-      color: var(--fascia-text);
+      background: var(--vermilion);
+      border-color: var(--vermilion);
+      color: #FFFFFF;
     }}
 
     /* Rate-Card Ledger */
@@ -577,7 +585,7 @@ def render_booking_page(
       display: inline-block;
       width: 3px;
       height: 20px;
-      background: var(--signal);
+      background: var(--vermilion);
       border-radius: 2px;
       flex-shrink: 0;
     }}
@@ -613,13 +621,13 @@ def render_booking_page(
       background: var(--soft);
     }}
     .svc-item:hover .svc-leader {{
-      border-bottom-color: var(--marigold);
+      border-bottom-color: var(--saffron);
     }}
     .svc-item.selected {{
       background: var(--soft);
     }}
     .svc-item.selected::before {{
-      background: var(--fascia);
+      background: var(--vermilion);
     }}
     .svc-item.hidden {{ display: none; }}
     .svc-main {{
@@ -658,17 +666,19 @@ def render_booking_page(
       text-align: right;
     }}
 
-    /* Sticky Booking Card (only boxed element) */
+    /* Sticky Booking Card (painted-sign outline + soft-tan block-shadow) */
     .booking-card-sticky {{
       position: sticky;
       top: 24px;
       background: var(--surface);
+      border: 2px solid var(--ink);
       border-radius: 12px;
       padding: 24px;
-      box-shadow: 0 0 0 1px var(--line), 0 8px 24px -12px rgba(20, 33, 61, 0.18);
+      box-shadow: 6px 6px 0 #E2C49F;
     }}
     .booking-card-sticky.has-success {{
-      box-shadow: 0 0 0 1.5px var(--success), 0 8px 24px -12px rgba(15, 122, 85, 0.2);
+      border-color: var(--success);
+      box-shadow: 6px 6px 0 #E2C49F;
     }}
     .booking-card-sticky h2 {{
       margin: 0 0 16px;
@@ -686,16 +696,16 @@ def render_booking_page(
       padding: 12px 14px;
       border-radius: 8px;
       background: var(--soft);
-      border: 1px solid var(--line);
+      border: 1px solid var(--line-strong);
       margin-bottom: 14px;
       font-size: 14px;
       color: var(--ink);
     }}
     .selected-summary > span {{ min-width: 0; overflow-wrap: anywhere; font-weight: 500; }}
     .selected-summary strong {{
-      color: var(--fascia);
+      color: var(--vermilion-hover);
       font-size: 16px;
-      font-weight: 600;
+      font-weight: 700;
       font-variant-numeric: tabular-nums;
       flex-shrink: 0;
     }}
@@ -712,7 +722,7 @@ def render_booking_page(
       min-width: 0;
       min-height: 44px;
       padding: 10px 12px;
-      border: 1px solid #CFC8B8;
+      border: 1px solid var(--line-strong);
       border-radius: 8px;
       background: var(--surface);
       color: var(--ink);
@@ -723,8 +733,8 @@ def render_booking_page(
     }}
     input:focus, select:focus, textarea:focus {{
       outline: none;
-      border-color: var(--fascia);
-      box-shadow: 0 0 0 3px rgba(31, 58, 147, 0.18);
+      border-color: var(--vermilion);
+      box-shadow: 0 0 0 3px rgba(194, 65, 12, 0.18);
     }}
     select {{
       padding-right: 28px;
@@ -741,7 +751,7 @@ def render_booking_page(
       min-height: 40px;
       padding: 6px 12px;
       border-radius: 8px;
-      border: 1px solid var(--line);
+      border: 1px solid var(--line-strong);
       background: var(--soft);
       color: var(--ink);
       font-family: var(--font-sans);
@@ -751,8 +761,8 @@ def render_booking_page(
       transition: background-color 150ms ease, border-color 150ms ease;
     }}
     .preset-btn:hover {{
-      background: #ECE6D6;
-      border-color: #C9BFA9;
+      background: #F6DCBA;
+      border-color: var(--ink);
     }}
 
     .submit-btn {{
@@ -760,9 +770,9 @@ def render_booking_page(
       width: 100%;
       min-height: 48px;
       padding: 12px 16px;
-      background: var(--fascia);
-      color: var(--fascia-text);
-      border: 1px solid var(--fascia-2);
+      background: var(--vermilion);
+      color: #FFFFFF;
+      border: 2px solid var(--ink);
       border-radius: 8px;
       font-family: var(--font-sans);
       font-size: 16px;
@@ -775,14 +785,14 @@ def render_booking_page(
       touch-action: manipulation;
       transition: background-color 150ms ease, transform 80ms ease;
     }}
-    .submit-btn:hover {{ background: var(--fascia-2); }}
+    .submit-btn:hover {{ background: var(--vermilion-hover); }}
     .submit-btn:active {{ transform: translateY(1px); }}
     .submit-btn .btn-spinner {{
       display: none;
       width: 16px;
       height: 16px;
-      border: 2px solid rgba(255, 253, 247, 0.35);
-      border-top-color: var(--fascia-text);
+      border: 2px solid rgba(255, 255, 255, 0.35);
+      border-top-color: #FFFFFF;
       border-radius: 50%;
     }}
     .submit-btn.is-submitting .btn-spinner {{
@@ -800,9 +810,9 @@ def render_booking_page(
     /* 4. Footer "For AI assistants" */
     .ai-footer {{
       background: var(--footer);
-      color: var(--fascia-text);
+      color: var(--footer-text);
       padding: 40px 0 48px;
-      border-top: 3px solid var(--marigold);
+      border-top: 3px solid var(--vermilion);
     }}
     .ai-footer-inner {{
       display: flex;
@@ -821,17 +831,17 @@ def render_booking_page(
       font-family: var(--font-sans);
       font-size: 18px;
       font-weight: 600;
-      color: var(--fascia-text);
+      color: var(--footer-text);
     }}
     .ai-footer-sub {{
       margin: 0;
       font-size: 14px;
-      color: #B7C3D6;
+      color: var(--footer-muted);
     }}
     .ai-rows {{
       display: flex;
       flex-direction: column;
-      border-top: 1px solid rgba(255, 253, 247, 0.14);
+      border-top: 1px solid rgba(252, 239, 227, 0.16);
     }}
     .ai-row {{
       display: flex;
@@ -839,7 +849,7 @@ def render_booking_page(
       justify-content: space-between;
       gap: 16px;
       padding: 12px 0;
-      border-bottom: 1px solid rgba(255, 253, 247, 0.14);
+      border-bottom: 1px solid rgba(252, 239, 227, 0.16);
       flex-wrap: wrap;
     }}
     .ai-row-info {{
@@ -853,11 +863,11 @@ def render_booking_page(
     .ai-row-label {{
       font-size: 14px;
       font-weight: 600;
-      color: var(--fascia-text);
+      color: var(--footer-text);
       min-width: 120px;
     }}
     .ai-row a {{
-      color: #7FD1FF;
+      color: var(--footer-link);
       text-decoration: none;
       font-family: var(--font-mono);
       font-size: 13px;
@@ -867,16 +877,16 @@ def render_booking_page(
     .ai-row code {{
       font-family: var(--font-mono);
       font-size: 13px;
-      color: #EEF2F8;
+      color: var(--footer-text);
       overflow-wrap: anywhere;
     }}
     .copy-mcp-btn {{
       min-height: 36px;
       padding: 6px 12px;
       border-radius: 8px;
-      border: 1px solid rgba(255, 253, 247, 0.28);
-      background: rgba(255, 253, 247, 0.08);
-      color: var(--fascia-text);
+      border: 1px solid rgba(252, 239, 227, 0.28);
+      background: rgba(252, 239, 227, 0.08);
+      color: var(--footer-text);
       font-family: var(--font-sans);
       font-size: 14px;
       font-weight: 500;
@@ -884,8 +894,8 @@ def render_booking_page(
       transition: background-color 150ms ease, border-color 150ms ease;
     }}
     .copy-mcp-btn:hover {{
-      background: rgba(255, 253, 247, 0.16);
-      border-color: var(--marigold);
+      background: rgba(252, 239, 227, 0.16);
+      border-color: var(--footer-link);
     }}
     .footer-brand {{
       display: flex;
@@ -894,18 +904,18 @@ def render_booking_page(
       gap: 12px;
       flex-wrap: wrap;
       font-size: 14px;
-      color: #B7C3D6;
+      color: var(--footer-muted);
     }}
     .listed-by {{
       display: inline-flex;
       align-items: center;
       gap: 8px;
-      color: var(--fascia-text);
+      color: var(--footer-text);
     }}
     .signboard-wordmark {{
       font-family: var(--font-display);
       font-size: 20px;
-      color: var(--marigold);
+      color: var(--fascia-ink);
       line-height: 1;
     }}
 
