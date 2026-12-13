@@ -517,3 +517,154 @@ def test_boxlite_rest_shapes_exec_and_tunnel(monkeypatch: pytest.MonkeyPatch) ->
     url = boxlite.public_url("box_123", 8801)
     assert url == "https://8801-d-test.proxy.boxlite.ai"
     assert ("POST", "/v1/boxes/box_123/network/tunnel", None, {"port": 8801}) in seen
+
+
+def test_hub_confirm_polled_booking_without_prior_onboarding_and_tools_helper(
+    tmp_path: Path,
+    sample_spec: ShopSpec,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SIGNBOARD_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SIGNBOARD_SHOPS_DIR", str(tmp_path / "shops"))
+    monkeypatch.setenv("RUNTIME_TOKEN", "poll-tok")
+    monkeypatch.setenv("DEPLOY", "boxlite")
+    monkeypatch.setenv("HUB_URL", "http://127.0.0.1:8800")
+
+    runtime_app = create_runtime_app(db_path=tmp_path / "rt.db", shops_dir=tmp_path / "rt_shops")
+    rt_client = TestClient(runtime_app)
+    rt_client.put(
+        "/internal/shops/shree-salon",
+        json={"spec": sample_spec.model_dump(), "rules_source": SAMPLE_RULES_SOURCE},
+        headers={"X-Runtime-Token": "poll-tok"},
+    )
+    rt_client.post(
+        "/s/shree-salon/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "request_booking",
+                "arguments": {
+                    "service_id": "haircut",
+                    "variant": "Gents",
+                    "start": _next_open_iso(),
+                    "customer_name": "Kiran",
+                },
+            },
+        },
+    )
+
+    state.update_state({"RUNTIME_PUBLIC_URL": "https://8801-rtbox.boxlite.proxy"})
+
+    import signboard.hub.conversation as conv_mod
+
+    monkeypatch.setattr(
+        conv_mod.httpx,
+        "get",
+        lambda url, **kw: rt_client.get(
+            url.replace("https://8801-rtbox.boxlite.proxy", ""),
+            params=kw.get("params"),
+            headers=kw.get("headers"),
+        ),
+    )
+    monkeypatch.setattr(
+        conv_mod.httpx,
+        "post",
+        lambda url, **kw: rt_client.post(
+            url.replace("https://8801-rtbox.boxlite.proxy", ""),
+            json=kw.get("json"),
+            headers=kw.get("headers"),
+        ),
+    )
+
+    hub_app = create_hub_app(runtime_token="poll-tok")
+    hub_client = TestClient(hub_app)
+    assert hub_app.state.engine.poll_pending_bookings_once() == 1
+
+    res = hub_client.post("/api/mirror/send", data={"owner_id": "demo-owner", "text": "1"})
+    assert res.status_code == 200
+    assert "Confirmed ✅" in res.json()["replies"][0]
+
+    seen_tools: list[tuple[str, str]] = []
+    monkeypatch.setattr(
+        wellknown,
+        "_request",
+        lambda method, path, **kw: (seen_tools.append((method, path)), {"id": "ag_1", "current": {"tools": []}})[1],
+    )
+    tools_res = wellknown.tools("ag_1")
+    assert seen_tools == [("GET", "/agents/ag_1/tools")]
+    assert tools_res["id"] == "ag_1"
+
+
+def test_submit_to_wellknown_422_manifest_fallback(
+    tmp_path: Path,
+    sample_spec: ShopSpec,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SIGNBOARD_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SIGNBOARD_SHOPS_DIR", str(tmp_path / "shops"))
+    monkeypatch.setenv("RUNTIME_TOKEN", "tok")
+
+    demo_spec = sample_spec.model_copy(update={"slug": "demo-salon", "is_demo": True})
+    rt_app = create_runtime_app(db_path=tmp_path / "rt.db", shops_dir=tmp_path / "rt_shops")
+    rt_client = TestClient(rt_app)
+    rt_client.put(
+        "/internal/shops/demo-salon",
+        json={"spec": demo_spec.model_dump(), "rules_source": SAMPLE_RULES_SOURCE},
+        headers={"X-Runtime-Token": "tok"},
+    )
+    monkeypatch.setattr(
+        pipeline.httpx,
+        "put",
+        lambda url, **kw: rt_client.put(
+            url.replace("https://8801-rtbox.boxlite.proxy", ""),
+            json=kw.get("json"),
+            headers=kw.get("headers"),
+        ),
+    )
+    monkeypatch.setattr(
+        pipeline.httpx,
+        "patch",
+        lambda url, **kw: rt_client.patch(
+            url.replace("https://8801-rtbox.boxlite.proxy", ""),
+            json=kw.get("json"),
+            headers=kw.get("headers"),
+        ),
+    )
+
+    seen_manifests: list[dict[str, Any]] = []
+
+    def fake_submit(card_url: str | None = None, manifest: dict[str, Any] | None = None) -> dict[str, Any]:
+        if card_url:
+            raise wellknown.WellknownError("invalid_card_url", status_code=422, code="invalid_card_url")
+        assert manifest is not None
+        seen_manifests.append(manifest)
+        return {"status": "accepted", "agent": {"id": "ag_demo_1", "handle": "demo-salon"}}
+
+    monkeypatch.setattr(wellknown, "submit", fake_submit)
+    monkeypatch.setattr(
+        wellknown,
+        "start_claim",
+        lambda ref, method="well_known_file": {
+            "claim": {
+                "id": "clm_demo",
+                "instructions": {"snippet": "wellknown-verify=tok_demo"},
+                "verify": {"authorization": "Bearer sec_demo"},
+            }
+        },
+    )
+    monkeypatch.setattr(wellknown, "verify_claim", lambda cid, verify_secret=None: {"verified": True})
+    monkeypatch.setattr(wellknown, "status", lambda ref: {"status": "live"})
+
+    res = pipeline.submit_to_wellknown(
+        demo_spec,
+        public_base="https://8801-rtbox.boxlite.proxy",
+        runtime_url="https://8801-rtbox.boxlite.proxy",
+        runtime_token="tok",
+    )
+    assert res["ok"] is True
+    assert res["agent_id"] == "ag_demo_1"
+    assert len(seen_manifests) == 1
+    assert seen_manifests[0]["description"].startswith("DEMO (fictional shop")
+    assert seen_manifests[0]["endpoints"][0]["url"] == "https://8801-rtbox.boxlite.proxy/s/demo-salon/mcp"

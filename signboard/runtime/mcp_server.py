@@ -8,6 +8,7 @@ from typing import Any
 
 from signboard.models import ShopSpec
 from signboard.runtime import notify, rules_worker
+from signboard.runtime.pages import DEMO_NOTICE_PREFIX
 from signboard.runtime.store import IST, RuntimeStore, now_ist, parse_iso_ist
 
 MCP_PROTOCOL_VERSION = "2025-06-18"
@@ -369,14 +370,21 @@ def handle_mcp_request(
                 "id": req_id,
                 "error": {"code": -32004, "message": f"Shop '{slug}' not found"},
             }
+        spec: ShopSpec = shop["spec"]
+        result: dict[str, Any] = {
+            "protocolVersion": MCP_PROTOCOL_VERSION,
+            "capabilities": {"tools": {"listChanged": False}},
+            "serverInfo": {"name": f"signboard-{slug}", "version": "0.1.0"},
+        }
+        if spec.is_demo:
+            result["instructions"] = (
+                f"{DEMO_NOTICE_PREFIX}{spec.name} is a fictional demo shop; "
+                "prices and bookings are for demonstration only."
+            )
         return 200, {
             "jsonrpc": "2.0",
             "id": req_id,
-            "result": {
-                "protocolVersion": MCP_PROTOCOL_VERSION,
-                "capabilities": {"tools": {"listChanged": False}},
-                "serverInfo": {"name": f"signboard-{slug}", "version": "0.1.0"},
-            },
+            "result": result,
         }
 
     if method == "ping":

@@ -375,6 +375,7 @@ def ensure_runtime_box(
     port: int = 8801,
     runtime_token: str | None = None,
     hub_url: str | None = None,
+    force_update: bool | None = None,
 ) -> dict[str, Any]:
     """Create/reuse `signboard-runtime` (auto_stop=0), install runtime, start uvicorn, and store RUNTIME_PUBLIC_URL."""
     from signboard.state import update_state
@@ -383,6 +384,11 @@ def ensure_runtime_box(
     token = runtime_token or os.environ.get("RUNTIME_TOKEN") or settings.runtime_token
     configured_hub = (hub_url or os.environ.get("HUB_URL") or "").strip().rstrip("/")
     remote_hub = configured_hub if (configured_hub and not _is_local_url(configured_hub)) else ""
+    should_update = (
+        force_update
+        if force_update is not None
+        else os.environ.get("BOXLITE_UPDATE_CODE", "0").strip() == "1"
+    )
 
     box = ensure_box("signboard-runtime", image=DEFAULT_IMAGE, auto_stop_minutes=0)
     box_id = _box_id_from(box)
@@ -395,7 +401,7 @@ def ensure_runtime_box(
         timeout_s=30.0,
     )
     is_up = probe.get("exit_code") == 0
-    if not is_up:
+    if not is_up or should_update:
         with tempfile.TemporaryDirectory(prefix="signboard_boxlite_") as tmpdir:
             stage = Path(tmpdir)
             shutil.copytree(
@@ -406,17 +412,32 @@ def ensure_runtime_box(
             (stage / "requirements.txt").write_text(_runtime_requirements_text(), encoding="utf-8")
             upload_dir(box_id, stage, "/app")
 
-        pip_res = exec(
-            box_id,
-            "python3 -m pip install -q -r /app/requirements.txt",
-            timeout_s=300.0,
-        )
-        if pip_res.get("exit_code") not in (None, 0):
-            raise BoxliteError(f"BoxLite pip install failed: {pip_res}")
+        if not is_up:
+            pip_res = exec(
+                box_id,
+                "python3 -m pip install -q -r /app/requirements.txt",
+                timeout_s=300.0,
+            )
+            if pip_res.get("exit_code") not in (None, 0):
+                raise BoxliteError(f"BoxLite pip install failed: {pip_res}")
 
     url = public_url(box_id, port).rstrip("/")
 
-    if not is_up:
+    if not is_up or should_update:
+        if is_up and should_update:
+            stop_py = (
+                "import os, signal, glob, time\n"
+                "for p in glob.glob('/proc/[0-9]*/cmdline'):\n"
+                "    try:\n"
+                "        cmd = open(p, 'rb').read().replace(b'\\x00', b' ').decode(errors='ignore')\n"
+                "        if 'uvicorn' in cmd and 'signboard.runtime.app' in cmd:\n"
+                "            os.kill(int(p.split('/')[2]), signal.SIGTERM)\n"
+                "    except Exception:\n"
+                "        pass\n"
+                "time.sleep(1.5)\n"
+            )
+            exec(box_id, ["python3", "-c", stop_py], timeout_s=30.0)
+
         env_parts = [
             f"PYTHONPATH={shlex.quote('/app')}",
             f"SIGNBOARD_DATA_DIR={shlex.quote('/app/data')}",

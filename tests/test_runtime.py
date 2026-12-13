@@ -75,6 +75,50 @@ def test_runtime_pages_and_mcp_jsonrpc(tmp_path: Path, sample_spec: ShopSpec, mo
     # GET on MCP returns 405
     assert client.get("/s/shree-salon/mcp").status_code == 405
 
+    # Non-demo shop MCP initialize omits demo instructions
+    init_non_demo = client.post(
+        "/s/shree-salon/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}},
+        },
+    ).json()
+    assert "instructions" not in init_non_demo["result"]
+
+    # Demo shop marks card, directory card, page, llms.txt, and MCP initialize
+    demo_spec = sample_spec.model_copy(update={"slug": "demo-salon", "is_demo": True})
+    res_demo = client.put(
+        "/internal/shops/demo-salon",
+        json={"spec": demo_spec.model_dump(), "rules_source": SAMPLE_RULES_SOURCE},
+        headers={"X-Runtime-Token": "test-tok"},
+    )
+    assert res_demo.status_code == 200
+
+    demo_card = client.get("/s/demo-salon/.well-known/agent-card.json").json()
+    assert demo_card["description"].startswith(
+        "DEMO (fictional shop, built with Signboard for the Agent Stack 48 hackathon) – "
+    )
+    demo_page = client.get("/s/demo-salon").text
+    assert 'class="demo-banner"' in demo_page
+    assert "Fictional shop" in demo_page
+    demo_llms = client.get("/s/demo-salon/llms.txt").text
+    assert "DEMO (fictional shop, built with Signboard for the Agent Stack 48 hackathon)" in demo_llms
+    demo_init = client.post(
+        "/s/demo-salon/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "initialize",
+            "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "1"}},
+        },
+    ).json()
+    assert "DEMO (fictional shop" in demo_init["result"]["instructions"]
+    dir_card2 = client.get("/.well-known/agent-card.json").json()
+    demo_skill = next(sk for sk in dir_card2["skills"] if sk["id"] == "shop-demo-salon")
+    assert demo_skill["description"].startswith("DEMO (fictional shop")
+
 
 @pytest.mark.asyncio
 async def test_official_mcp_streamable_http_client_and_race(tmp_path: Path, sample_spec: ShopSpec, monkeypatch: pytest.MonkeyPatch) -> None:

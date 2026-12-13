@@ -105,6 +105,43 @@ def run_rules_and_staging(
     return rules_source, report
 
 
+def build_shop_wellknown_manifest(spec: ShopSpec, public_base: str) -> dict[str, Any]:
+    """Build a Wellknown ManifestSubmission body from a shop's AgentCard and MCP endpoint."""
+    from signboard.runtime.pages import build_shop_agent_card
+
+    base = public_base.rstrip("/")
+    card = build_shop_agent_card(spec, base)
+    tags = ["salon", "booking", "mcp", spec.slug, spec.city.lower()]
+    if spec.is_demo:
+        tags.append("demo")
+    return {
+        "name": spec.name,
+        "kind": "agent",
+        "summary": str(card["description"])[:300],
+        "description": str(card["description"])[:4000],
+        "homepage": f"{base}/s/{spec.slug}",
+        "publisher": {"name": spec.name, "url": f"{base}/s/{spec.slug}"},
+        "protocols": ["mcp", "a2a"],
+        "tags": tags,
+        "endpoints": [
+            {"url": f"{base}/s/{spec.slug}/mcp", "type": "mcp_streamable_http", "auth": "none"},
+            {
+                "url": f"{base}/s/{spec.slug}/.well-known/agent-card.json",
+                "type": "a2a",
+                "auth": "none",
+            },
+        ],
+        "skills": [
+            {
+                "name": str(sk["name"]),
+                "description": str(sk["description"]),
+                "tags": list(sk.get("tags") or []),
+            }
+            for sk in card.get("skills") or []
+        ],
+    }
+
+
 def submit_to_wellknown(
     spec: ShopSpec,
     public_base: str,
@@ -120,7 +157,15 @@ def submit_to_wellknown(
         "X-BoxLite-Skip-Preview-Warning": "true",
     }
     try:
-        sub = wellknown.submit(card_url=card_url)
+        try:
+            sub = wellknown.submit(card_url=card_url)
+        except wellknown.WellknownError as exc:
+            # Wellknown requires origin-root /.well-known/ for cardUrl; fall back to inline manifest
+            # for multi-tenant /s/<slug>/ shops so the shop's own MCP + A2A URLs and DEMO metadata register.
+            if exc.status_code == 422 or exc.code == "invalid_card_url":
+                sub = wellknown.submit(manifest=build_shop_wellknown_manifest(spec, public_base))
+            else:
+                raise
         agent = sub.get("agent") or {}
         agent_id = agent.get("id")
         handle = agent.get("handle")

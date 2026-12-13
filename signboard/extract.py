@@ -6,6 +6,7 @@ import re
 from pathlib import Path
 
 from signboard import llm
+from signboard.config import PROJECT_ROOT
 from signboard.models import Hours, Service, ShopSpec, Variant, slugify
 
 EXTRACT_PROMPT = """You are reading a photo of a salon or small-shop rate card / price list.
@@ -24,7 +25,23 @@ Rules:
 _WEEKDAY_NAMES = ["Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun"]
 
 
-def extract_shop_spec(image: bytes | str | Path, fast: bool = False) -> ShopSpec:
+def _is_demo_image(image: bytes | str | Path) -> bool:
+    """Return True if the provided image matches the bundled demo rate-card PNG."""
+    demo_png = PROJECT_ROOT / "demo" / "shree_salon.png"
+    if not demo_png.exists():
+        return False
+    try:
+        raw = Path(image).read_bytes() if isinstance(image, (str, Path)) else bytes(image)
+        return raw == demo_png.read_bytes()
+    except OSError:
+        return False
+
+
+def extract_shop_spec(
+    image: bytes | str | Path,
+    fast: bool = False,
+    is_demo: bool | None = None,
+) -> ShopSpec:
     """Call Gemini vision with structured output to extract a ShopSpec from an image."""
     spec = llm.json_call(
         prompt=EXTRACT_PROMPT,
@@ -32,6 +49,7 @@ def extract_shop_spec(image: bytes | str | Path, fast: bool = False) -> ShopSpec
         image=image,
         fast=fast,
     )
+    demo_flag = _is_demo_image(image) if is_demo is None else bool(is_demo)
     # Normalize IDs and ensure slug is clean
     normalized_services: list[Service] = []
     seen_ids: set[str] = set()
@@ -50,6 +68,7 @@ def extract_shop_spec(image: bytes | str | Path, fast: bool = False) -> ShopSpec
             "slug": slugify(spec.slug or spec.name),
             "services": normalized_services,
             "currency": "INR",
+            "is_demo": demo_flag,
         }
     )
 

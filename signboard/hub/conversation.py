@@ -206,12 +206,40 @@ class ConversationEngine:
         msg = f"You're live ✅ Booking link: {sess.live_url}. {wk_note}{gap_note}"
         return [self._reply(sess.owner_id, msg)]
 
+    def _decide_pending_booking(
+        self,
+        owner_id: str,
+        clean_text: str,
+        target: dict[str, Any],
+        target_rt: str,
+    ) -> str:
+        """Send a confirm/decline decision to the shop runtime and reply to the owner."""
+        decision = "confirm" if clean_text == "1" else "decline"
+        resp = httpx.post(
+            f"{target_rt.rstrip('/')}/internal/bookings/{target['id']}/decision",
+            json={"decision": decision},
+            headers={
+                "X-Runtime-Token": self._rt_token(),
+                "X-BoxLite-Skip-Preview-Warning": "true",
+            },
+            timeout=10.0,
+        )
+        resp.raise_for_status()
+        updated = resp.json()["booking"]
+        self.bus.upsert_booking(updated)
+        verb = "Confirmed ✅" if decision == "confirm" else "Declined ❌"
+        return self._reply(
+            owner_id,
+            f"{verb} {updated['customer_name']} · {updated['service_id']} · ₹{updated['quote_inr']} ({updated['id']}).",
+        )
+
     def handle_message(
         self,
         owner_id: str,
         text: str = "",
         image_bytes: bytes | None = None,
         media_label: str | None = None,
+        is_demo: bool = False,
     ) -> dict[str, Any]:
         """Process an inbound owner message (text and/or image) and return replies + state."""
         clean_text = (text or "").strip()
@@ -226,6 +254,8 @@ class ConversationEngine:
 
         if image_bytes is not None:
             spec = extract.extract_shop_spec(image_bytes)
+            if is_demo and not spec.is_demo:
+                spec = spec.model_copy(update={"is_demo": True})
             sess.spec = spec
             sess.owner_rules_text = spec.owner_rules_text or ""
             sess.state = "confirm_reading"
@@ -242,6 +272,19 @@ class ConversationEngine:
             return {"state": sess.state, "replies": replies, "spec": spec.model_dump()}
 
         if sess.state in ("new", "awaiting_photo"):
+            if clean_text in ("1", "2"):
+                pending = [
+                    b
+                    for b in reversed(self.bus.snapshot()["bookings"])
+                    if b.get("status") == "pending"
+                ]
+                if pending:
+                    stored_rt = (state.load_state().get("RUNTIME_PUBLIC_URL") or "").strip()
+                    target_rt = (sess.runtime_url or stored_rt or self._rt_url()).rstrip("/")
+                    replies.append(
+                        self._decide_pending_booking(owner_id, clean_text, pending[0], target_rt)
+                    )
+                    return {"state": sess.state, "replies": replies}
             sess.state = "awaiting_photo"
             replies.append(
                 self._reply(
@@ -361,7 +404,6 @@ class ConversationEngine:
         if sess.state == "live":
             assert sess.spec is not None
             if clean_text in ("1", "2"):
-                decision = "confirm" if clean_text == "1" else "decline"
                 pending = [
                     b
                     for b in reversed(self.bus.snapshot()["bookings"])
@@ -371,26 +413,9 @@ class ConversationEngine:
                     replies.append(self._reply(owner_id, "No pending bookings right now."))
                     return {"state": sess.state, "replies": replies}
 
-                target = pending[0]
                 target_rt = (sess.runtime_url or self._rt_url()).rstrip("/")
-                resp = httpx.post(
-                    f"{target_rt}/internal/bookings/{target['id']}/decision",
-                    json={"decision": decision},
-                    headers={
-                        "X-Runtime-Token": self._rt_token(),
-                        "X-BoxLite-Skip-Preview-Warning": "true",
-                    },
-                    timeout=10.0,
-                )
-                resp.raise_for_status()
-                updated = resp.json()["booking"]
-                self.bus.upsert_booking(updated)
-                verb = "Confirmed ✅" if decision == "confirm" else "Declined ❌"
                 replies.append(
-                    self._reply(
-                        owner_id,
-                        f"{verb} {updated['customer_name']} · {updated['service_id']} · ₹{updated['quote_inr']} ({updated['id']}).",
-                    )
+                    self._decide_pending_booking(owner_id, clean_text, pending[0], target_rt)
                 )
                 return {"state": sess.state, "replies": replies}
 

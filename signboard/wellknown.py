@@ -229,6 +229,12 @@ def status(agent_id: str, limit: int | None = None) -> dict[str, Any]:
     return _request("GET", f"/agents/{agent_id}/status", params=params)
 
 
+def tools(agent_id: str) -> dict[str, Any]:
+    """Fetch observed tool definitions and tool surface history for an agent."""
+    # Doc: docs/vendor/wellknown/openapi.json -> paths."/agents/{id}/tools".get (operationId: getAgentTools)
+    return _request("GET", f"/agents/{agent_id}/tools")
+
+
 def history(
     agent_id: str,
     kind: str | None = None,

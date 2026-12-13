@@ -89,7 +89,7 @@ def _build_rules_prompt(
     owner_rules_text: str,
     failures: list[str] | None = None,
 ) -> str:
-    spec_json = json.dumps(spec.model_dump(), indent=2, ensure_ascii=False)
+    spec_json = json.dumps(spec.model_dump(exclude={"is_demo"}), indent=2, ensure_ascii=False)
     failure_block = ""
     if failures:
         joined = "\n".join(f"- {f}" for f in failures)

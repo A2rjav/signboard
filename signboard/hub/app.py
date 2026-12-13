@@ -408,6 +408,7 @@ def create_hub_app(
     async def mirror_send(
         owner_id: str = Form("demo-owner"),
         text: str = Form(""),
+        is_demo: bool = Form(False),
         file: UploadFile | None = File(default=None),
     ) -> dict[str, Any]:
         image_bytes: bytes | None = None
@@ -420,6 +421,7 @@ def create_hub_app(
             text=text,
             image_bytes=image_bytes,
             media_label=media_label,
+            is_demo=is_demo,
         )
         return {"ok": True, **result}
 

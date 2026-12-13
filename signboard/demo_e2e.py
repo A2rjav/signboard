@@ -117,12 +117,14 @@ def run_demo() -> None:
                 with png_path.open("rb") as f:
                     r1 = client.post(
                         f"{hub_url}/api/mirror/send",
-                        data={"owner_id": "shree-owner", "text": ""},
+                        data={"owner_id": "shree-owner", "text": "", "is_demo": "true"},
                         files={"file": ("shree_salon.png", f, "image/png")},
                     )
                 r1.raise_for_status()
                 d1 = r1.json()
                 print(f"[E2E] Reading (state={d1['state']}):\n{d1['replies'][0]}\n")
+                if not d1["spec"].get("is_demo"):
+                    raise RuntimeError("Expected demo shop spec to have is_demo=True")
                 slug = d1["spec"]["slug"]
 
                 # 2. Owner replies 1 to approve reading
@@ -157,6 +159,34 @@ def run_demo() -> None:
 
                 if d3["state"] != "live":
                     raise RuntimeError(f"Expected state 'live', got {d3['state']}")
+
+                # Verify demo notices across agent card, page, llms.txt, and MCP initialize
+                card_json = client.get(f"{rt_url}/s/{slug}/.well-known/agent-card.json").json()
+                if not card_json.get("description", "").startswith(
+                    "DEMO (fictional shop, built with Signboard for the Agent Stack 48 hackathon) – "
+                ):
+                    raise RuntimeError(f"Agent card missing DEMO prefix: {card_json.get('description')!r}")
+                page_html = client.get(f"{rt_url}/s/{slug}").text
+                if "demo-banner" not in page_html or "DEMO" not in page_html:
+                    raise RuntimeError("Booking page missing demo banner")
+                llms_txt = client.get(f"{rt_url}/s/{slug}/llms.txt").text
+                if "DEMO" not in llms_txt:
+                    raise RuntimeError("llms.txt missing DEMO notice")
+                init_json = client.post(
+                    f"{rt_url}/s/{slug}/mcp",
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 999,
+                        "method": "initialize",
+                        "params": {
+                            "protocolVersion": "2025-06-18",
+                            "capabilities": {},
+                            "clientInfo": {"name": "e2e-check", "version": "0.1.0"},
+                        },
+                    },
+                ).json()
+                if "DEMO" not in (init_json.get("result", {}).get("instructions") or ""):
+                    raise RuntimeError(f"MCP initialize instructions missing DEMO notice: {init_json}")
 
                 # Verify staging report from pipeline state
                 state_snap = client.get(f"{hub_url}/api/state").json()

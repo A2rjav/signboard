@@ -79,15 +79,28 @@ def _cached_tool_step(
             return cached
 
     client = llm.get_client()
-    response = client.models.generate_content(
-        model=model,
-        contents=contents,
-        config=types.GenerateContentConfig(
-            tools=[types.Tool(function_declarations=declarations)],
-            temperature=0.0,
-            thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW),
-        ),
+    cfg = types.GenerateContentConfig(
+        tools=[types.Tool(function_declarations=declarations)],
+        temperature=0.0,
+        thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW),
     )
+    try:
+        response = client.models.generate_content(
+            model=model,
+            contents=contents,
+            config=cfg,
+        )
+    except Exception as exc:
+        if "503" in str(exc) or "UNAVAILABLE" in str(exc):
+            time.sleep(2.0)
+            fallback_model = settings.gemini_model_fast
+            response = client.models.generate_content(
+                model=fallback_model,
+                contents=contents,
+                config=cfg,
+            )
+        else:
+            raise
 
     calls: list[dict[str, Any]] = []
     if response.function_calls:
@@ -177,7 +190,6 @@ def _resolve_wellknown_mcp_url(need: str) -> tuple[str, str | None]:
     except wellknown.WellknownError as exc:
         print(f"[Caller] Wellknown /search warning: {exc}")
 
-    print(f"[Caller] Wellknown discovered {len(candidates)} candidate(s):")
     matched: list[dict[str, Any]] = []
     for cand in candidates:
         cid = str(cand.get("id") or "")
@@ -185,6 +197,41 @@ def _resolve_wellknown_mcp_url(need: str) -> tuple[str, str | None]:
         is_ours = (cid in agent_ids) or (chandle in handles)
         if is_ours:
             matched.append(cand)
+
+    if not matched:
+        # Relax overly-specific constraints (times, prices, prepositions) for Wellknown keyword search/resolve
+        stop_words = {"near", "tomorrow", "today", "under", "below", "around", "for", "at", "on", "in", "am", "pm"}
+        tokens = [
+            tok for tok in re.findall(r"[a-zA-Z]+", need.lower())
+            if tok not in stop_words and len(tok) > 2
+        ]
+        relaxed_q = " ".join(tokens[:4]) if tokens else "salon booking"
+        if "salon" not in relaxed_q:
+            relaxed_q = "salon booking"
+        try:
+            res2 = wellknown.resolve(relaxed_q, protocols=["mcp"], require_live=False, limit=10)
+            for item in res2.get("candidates") or []:
+                if isinstance(item, dict):
+                    _add("resolve", item)
+        except wellknown.WellknownError:
+            pass
+        try:
+            sr2 = wellknown.search(relaxed_q, protocol="mcp", limit=20)
+            for item in sr2.get("results") or []:
+                if isinstance(item, dict):
+                    _add("search", item)
+        except wellknown.WellknownError:
+            pass
+        matched = [
+            c for c in candidates
+            if (str(c.get("id") or "") in agent_ids) or (str(c.get("handle") or "") in handles)
+        ]
+
+    print(f"[Caller] Wellknown discovered {len(candidates)} candidate(s):")
+    for cand in candidates:
+        cid = str(cand.get("id") or "")
+        chandle = str(cand.get("handle") or "")
+        is_ours = (cid in agent_ids) or (chandle in handles)
         marker = " [OURS]" if is_ours else ""
         ep = cand.get("primaryEndpointUrl") or cand.get("endpoint") or cand.get("mcp_url")
         print(
@@ -238,6 +285,9 @@ def _issue_two_party_receipt(
     status_val = str(final_status.get("status") or "")
     outcome = "completed" if status_val == "confirmed" else ("cancelled" if status_val == "declined" else "failed")
 
+    raw_val = final_status.get("quote_inr") or 0
+    amt_val: int | float = int(raw_val) if float(raw_val).is_integer() else float(raw_val)
+
     body: dict[str, Any] = {
         "version": "1",
         "nonce": secrets.token_hex(8),
@@ -262,7 +312,7 @@ def _issue_two_party_receipt(
         "outcome": outcome,
         "amount": {
             "currency": "INR",
-            "value": float(final_status.get("quote_inr") or 0),
+            "value": amt_val,
             "reference": booking_id,
         },
     }
@@ -330,6 +380,12 @@ def _issue_two_party_receipt(
         print(f"[Caller] Wellknown /receipts/verify: {wk_verify}")
     if wk_submit:
         print(f"[Caller] Wellknown /receipts created: id={wk_submit.get('id')}")
+        try:
+            prov_status = wellknown.status(provider_id)
+            if isinstance(prov_status, dict) and "receipts" in prov_status:
+                print(f"[Caller] Wellknown provider receipt counts: {prov_status['receipts']}")
+        except wellknown.WellknownError:
+            pass
     if wk_note:
         print(f"[Caller] {wk_note}")
 

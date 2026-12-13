@@ -59,6 +59,7 @@ class ShopSpec(BaseModel):
     owner_rules_text: str = ""
     currency: str = "INR"
     spec_version: int = Field(default=1, ge=1)
+    is_demo: bool = False
 
     @field_validator("slug", mode="before")
     @classmethod

@@ -42,18 +42,26 @@
 - **Verified in unit/integration tests:**
   - `DEPLOY=boxlite` pipeline wiring (`ensure_hub_box` skip when local, `ensure_runtime_box` with `auto_stop=0`, `RUNTIME_PUBLIC_URL` persisted to `data/state.json`, `PUT /internal/shops/{slug}`, dashboard `boxlite` timeline event, Hub 2s `GET /internal/bookings?status=pending` polling fallback, and `execution_id` / `network/tunnel?port=` REST shapes).
 
-### 3. Wellknown (`signboard/wellknown.py`, `signboard/check_wellknown.py`)
+### 3. Wellknown (`signboard/wellknown.py`, `signboard/check_wellknown.py`, `signboard/hub/pipeline.py`)
 - **Verified live (read-only endpoints, no key required):**
   - `.\.venv\Scripts\python.exe -m signboard.check_wellknown`: `GET /search` (`q="salon booking"`, `total=2209`, `tookMs=436`), `POST /resolve` (`recommendation=salon-booking-demo-atithi`, `status=live`, `confidence=observed`).
-- **Verified in unit/integration tests (mocked Wellknown endpoints + real local runtime):**
-  - `WELLKNOWN_SUBMIT=1` (`POST /submit` -> `POST /claims` `well_known_file` -> `PUT /internal/wellknown/verify` -> origin root `/.well-known/wellknown-verify.txt` -> `POST /claims/{id}/verify` -> `wk_live_` owner key saved & reused -> `PATCH /internal/shops/{slug}/wellknown` badge update).
-  - Caller `--wellknown` discovery (`resolve` + `search`, candidate printing, `data/state.json` filtering) and `--receipt` two-party Ed25519 signing (`POST /internal/receipts/sign` + PyNaCl verification).
-- **Untested live:** Live `POST /submit` + `POST /claims` + `POST /claims/{id}/verify` + `POST /receipts` (blocked on having a live public HTTPS runtime URL via BoxLite). Also note `docs/vendor/wellknown/openapi.json` has no REST endpoint to programmatically attach a shop Ed25519 public key to an agent record for remote `/receipts/verify` key lookup (public keys are managed via Wellknown account/dashboard).
+- **Verified live (full registration, `well_known_file` claim, tool inspection, and receipt flow):**
+  - Demo shop marked with `ShopSpec.is_demo=True` across `agent-card.json` (description prefixed with `DEMO (fictional shop, built with Signboard for the Agent Stack 48 hackathon) – `), HTML booking page (`.demo-banner`), `llms.txt`, and MCP `initialize` `instructions`, then re-promoted to BoxLite box `wvlfjmrWADrq`.
+  - Registered `shree-unisex-salon` on `https://wellknown.network/api/v1`:
+    - `agent_id`: `ag_3aduuu33ppjz` · `handle`: `shree-unisex-salon` · URL: `https://wellknown.network/agents/shree-unisex-salon`
+    - Note from live API: `POST /submit` with subpath `cardUrl` (`.../s/shree-unisex-salon/.well-known/agent-card.json`) returns `422 invalid_card_url` ("cardUrl must point at a /.well-known/ Agent Card on the agent's own origin"); `pipeline.submit_to_wellknown` now falls back to `POST /submit` with an inline `manifest` (`build_shop_wellknown_manifest`) pointing directly to the shop's `/s/shree-unisex-salon/mcp` and A2A card endpoints.
+    - Claimed via `POST /claims` (`cl_capnbhx3bdjz`, `method="well_known_file"`) -> served `/.well-known/wellknown-verify.txt` on BoxLite origin root -> `POST /claims/{id}/verify` -> `claimVerified=True` (`verification.claimed=True`, verified `2026-12-13T06:32:42.346Z`) and minted `wk_live_` owner key saved to `data/state.json` (never printed).
+    - `GET /agents/ag_3aduuu33ppjz` & `/status`: `status="live"` (`statusReason="Responded 6s ago."`, `probes=2`, `successRate=1`, `p50Ms=116`).
+    - `GET /agents/ag_3aduuu33ppjz/tools`: Wellknown observed all 5 MCP tools (`list_services`, `get_price`, `check_slots`, `request_booking`, `get_booking_status`) on `signboard-shree-unisex-salon` (`protocolVersion="2025-06-18"`, `hiddenText.level="none"`).
+  - **Live end-to-end caller loop (`docs/live_run_wellknown.txt`):**
+    - Ran `python -m signboard.caller_agent "Men's haircut near Indiranagar tomorrow 6pm under ₹400" --wellknown --receipt` against local Hub (`DEPLOY=boxlite`, 2s polling of BoxLite runtime).
+    - Wellknown `POST /resolve` + `GET /search` returned `shree-unisex-salon (ag_3aduuu33ppjz)` (`[OURS]`, `status=live`); caller booked `bk_1e1d4e5f01` (`₹300`), Hub polled the pending booking and confirmed via `POST /api/mirror/send` (`text="1"`).
+    - Receipt result: two-party Ed25519 signed locally (`local_requester_sig_ok=True`, `local_provider_sig_ok=True`) with exact canonical SHA-256 hash match (`412556af3fd875996024ab96202766c9032aca38fce29346050bf6303d39de38`); `POST /receipts/verify` returned `signaturePresent=True, verified=False, keysOnRecord=0` (expected because `docs/vendor/wellknown/openapi.json` has no REST endpoint to attach Ed25519 public keys to agent records); `POST /receipts` created `rc_gx32b4dqu2d3`; provider receipt counts on `/agents/ag_3aduuu33ppjz/status`: `{'total': 2, 'completed': 2, 'failed': 0, 'disputed': 0, 'bothPartiesVerified': {'total': 0, 'completed': 0, 'failed': 0, 'disputed': 0}}`.
 
 ### 4. Twilio WhatsApp
 - **Untested live:** `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` / `OWNER_WHATSAPP_TO` not configured (`whatsapp.send` operates in mirror-only mode).
 
 ## Test Results
-- `.\.venv\Scripts\python.exe -m pytest -q`: **14 passed** (verified after final edits; covers M1 core/runtime/staging/hub/caller plus M2B Sandcovery, BoxLite, Hub polling fallback, Wellknown submit/claim, and `--wellknown` + `--receipt`).
-- `.\.venv\Scripts\python.exe -m signboard.demo_e2e`: **passed** (verified after final edits; photo -> reading -> `1` -> rules -> 7/7 local staging -> promoted -> Gemini caller booked -> owner confirmed).
+- `.\.venv\Scripts\python.exe -m pytest -q`: **16 passed** (verified after final edits; covers M1 core/runtime/staging/hub/caller, demo notices across all 4 surfaces, Hub restart-safe BoxLite polling approval, Wellknown 422 manifest fallback, `wellknown.tools`, and `--wellknown` + `--receipt`).
+- `.\.venv\Scripts\python.exe -m signboard.demo_e2e`: **passed** (verified after final edits; photo with `is_demo=True` -> reading -> `1` -> rules -> 7/7 local staging -> demo notice checks on card/page/`llms.txt`/MCP `initialize` -> Gemini caller booked -> owner confirmed).
 - `.\.venv\Scripts\python.exe -m signboard.check_boxlite`: **passed** (live BoxLite Cloud box create, detached `http.server 8080`, tunnel open, plain GET 200 & plain JSON POST backend verification, `auto_stop=0`, cleanup).

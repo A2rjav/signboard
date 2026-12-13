@@ -9,6 +9,9 @@ from typing import Any
 from signboard.models import ShopSpec
 
 _WEEKDAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+DEMO_NOTICE_PREFIX = (
+    "DEMO (fictional shop, built with Signboard for the Agent Stack 48 hackathon) – "
+)
 
 
 def _format_closed_days(closed_days: list[int]) -> str:
@@ -80,6 +83,8 @@ def build_json_ld(spec: ShopSpec, base_url: str) -> dict[str, Any]:
     }
     if spec.phone_display:
         data["telephone"] = spec.phone_display
+    if spec.is_demo:
+        data["description"] = f"{DEMO_NOTICE_PREFIX}{spec.name} is a fictional demo shop."
     return data
 
 
@@ -135,6 +140,15 @@ def render_booking_page(
     feedback_html = ""
     if booking_feedback:
         feedback_html = f'<div class="alert">{html.escape(booking_feedback)}</div>'
+
+    demo_banner_html = ""
+    if spec.is_demo:
+        demo_banner_html = (
+            '<div class="demo-banner" role="note">'
+            "<strong>DEMO</strong> — Fictional shop built with Signboard for the Agent Stack 48 "
+            "hackathon. Not a real salon; bookings are demonstration holds only."
+            "</div>"
+        )
 
     loc = ", ".join(p for p in [spec.area, spec.city] if p)
     mcp_url = f"{base_url}/s/{spec.slug}/mcp"
@@ -236,12 +250,22 @@ def render_booking_page(
       margin-bottom: 16px;
       font-weight: 500;
     }}
+    .demo-banner {{
+      background: #fff3cd;
+      border: 2px solid #d97706;
+      color: #78350f;
+      padding: 12px 14px;
+      border-radius: 12px;
+      margin-bottom: 14px;
+      font-size: 0.92rem;
+    }}
     .footer-links {{ font-size: 0.82rem; color: var(--muted); text-align: center; }}
     .footer-links a {{ color: var(--accent); }}
   </style>
 </head>
 <body>
   <div class="wrap">
+    {demo_banner_html}
     <header>
       <h1>{html.escape(spec.name)}</h1>
       <p class="sub">{html.escape(loc)} · Open {html.escape(spec.hours.open)}–{html.escape(spec.hours.close)} · Closed: {html.escape(closed_str)}</p>
@@ -295,14 +319,22 @@ def render_llms_txt(spec: ShopSpec, base_url: str) -> str:
     loc = ", ".join(p for p in [spec.area, spec.city] if p)
     lines = [
         f"# {spec.name}",
-        f"Location: {loc}" if loc else f"Shop: {spec.name}",
-        f"Hours: {spec.hours.open} to {spec.hours.close} IST",
-        f"Closed: {closed_str}",
-        f"Chairs: {spec.chairs}",
-        f"Currency: {spec.currency}",
-        "",
-        "## Services",
     ]
+    if spec.is_demo:
+        lines.append(
+            f"Note: {DEMO_NOTICE_PREFIX}not a real business; bookings are demonstration holds only."
+        )
+    lines.extend(
+        [
+            f"Location: {loc}" if loc else f"Shop: {spec.name}",
+            f"Hours: {spec.hours.open} to {spec.hours.close} IST",
+            f"Closed: {closed_str}",
+            f"Chairs: {spec.chairs}",
+            f"Currency: {spec.currency}",
+            "",
+            "## Services",
+        ]
+    )
     for svc in spec.services:
         if svc.variants:
             for var in svc.variants:
@@ -334,13 +366,15 @@ def build_shop_agent_card(spec: ShopSpec, base_url: str) -> dict[str, Any]:
     """Build A2A AgentCard JSON matching Wellknown's current schema."""
     loc = ", ".join(p for p in [spec.area, spec.city] if p)
     sample_service = spec.services[0].name if spec.services else "Haircut"
+    base_desc = (
+        f"Booking and live pricing agent for {spec.name}"
+        + (f" in {loc}" if loc else "")
+        + f". Open {spec.hours.open}-{spec.hours.close} IST."
+    )
+    description = f"{DEMO_NOTICE_PREFIX}{base_desc}" if spec.is_demo else base_desc
     return {
         "name": spec.name,
-        "description": (
-            f"Booking and live pricing agent for {spec.name}"
-            + (f" in {loc}" if loc else "")
-            + f". Open {spec.hours.open}-{spec.hours.close} IST."
-        ),
+        "description": description,
         "url": f"{base_url}/s/{spec.slug}",
         "version": f"0.1.{spec.spec_version}",
         "protocolVersion": "0.3.0",
@@ -398,11 +432,14 @@ def build_directory_agent_card(specs: list[ShopSpec], base_url: str) -> dict[str
     skills: list[dict[str, Any]] = []
     for spec in specs:
         loc = ", ".join(p for p in [spec.area, spec.city] if p)
+        skill_desc = f"Services & bookings for {spec.name}" + (f" ({loc})" if loc else "")
+        if spec.is_demo:
+            skill_desc = f"{DEMO_NOTICE_PREFIX}{skill_desc}"
         skills.append(
             {
                 "id": f"shop-{spec.slug}",
                 "name": spec.name,
-                "description": f"Services & bookings for {spec.name}" + (f" ({loc})" if loc else ""),
+                "description": skill_desc,
                 "tags": ["salon", "mcp", spec.slug, spec.city.lower()],
                 "examples": [f"Check prices at {spec.name}"],
             }
@@ -436,6 +473,7 @@ def build_directory_agent_card(specs: list[ShopSpec], base_url: str) -> dict[str
             {
                 "slug": s.slug,
                 "name": s.name,
+                "is_demo": s.is_demo,
                 "url": f"{base_url}/s/{s.slug}",
                 "mcp_url": f"{base_url}/s/{s.slug}/mcp",
                 "agent_card_url": f"{base_url}/s/{s.slug}/.well-known/agent-card.json",
