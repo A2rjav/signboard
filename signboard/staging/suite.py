@@ -132,6 +132,7 @@ def run_suite(
     provider: str = "local",
     route: dict[str, Any] | None = None,
     estimate: dict[str, Any] | None = None,
+    headers: dict[str, str] | None = None,
 ) -> StagingReport:
     """Run all 7 contract checks against a running shop runtime."""
     started = time.perf_counter()
@@ -150,7 +151,7 @@ def run_suite(
         if not passed:
             failures.append(f"{name}: {detail}")
 
-    with httpx.Client(timeout=15.0) as client:
+    with httpx.Client(timeout=15.0, headers=headers) as client:
         # 1. MCP handshake + tools/list + valid JSON Schema
         try:
             init_resp = _mcp_call(
@@ -433,7 +434,7 @@ def run_suite(
         # 6. Race: 20 parallel request_booking calls -> exactly chairs holds
         try:
             def _race_one(idx: int) -> dict[str, Any]:
-                with httpx.Client(timeout=15.0) as c:
+                with httpx.Client(timeout=15.0, headers=headers) as c:
                     return _tool_call(
                         c,
                         mcp_url,

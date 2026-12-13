@@ -9,15 +9,45 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Callable
 
+from urllib.parse import urlparse
+
 import httpx
 
-from signboard import extract
+from signboard import extract, state
 from signboard.config import get_settings
 from signboard.hub import pipeline, whatsapp
 from signboard.hub.whatsapp import HubEventBus
 from signboard.models import ShopSpec, StagingReport
 
 logger = logging.getLogger(__name__)
+
+
+def _is_local_url(url: str) -> bool:
+    if not url:
+        return True
+    host = (urlparse(url).hostname or "").lower()
+    return host in {"", "127.0.0.1", "localhost", "0.0.0.0", "::1"}
+
+
+def format_booking_alert(booking: dict[str, Any]) -> str:
+    """Format an inbound booking request into the owner WhatsApp alert message."""
+    from signboard.runtime.store import parse_iso_ist
+
+    via = booking.get("agent_name") or ("Web" if booking.get("channel") == "web" else "AI")
+    svc = booking.get("service_id", "")
+    if booking.get("variant"):
+        svc = f"{svc} ({booking['variant']})"
+    try:
+        dt = parse_iso_ist(booking["start"])
+        hour_str = dt.strftime("%I:%M %p").lstrip("0")
+        when_str = f"{dt.strftime('%a %d %b')} {hour_str}"
+    except Exception:
+        when_str = str(booking.get("start", ""))
+    return (
+        f"New booking request 🔔 {booking.get('customer_name')} (via {via}) · "
+        f"{svc} · {when_str} · ₹{booking.get('quote_inr')}. "
+        "Reply 1 to confirm, 2 to decline."
+    )
 
 
 @dataclass
@@ -29,6 +59,7 @@ class OwnerSession:
     rules_source: str = ""
     last_report: StagingReport | None = None
     live_url: str | None = None
+    runtime_url: str | None = None
     pending_questions: list[str] = field(default_factory=list)
 
 
@@ -48,6 +79,7 @@ class ConversationEngine:
         self._staging_fn = staging_fn
         self._lock = threading.RLock()
         self.sessions: dict[str, OwnerSession] = {}
+        self._notified_booking_ids: set[str] = set()
 
     def _rt_url(self) -> str:
         return (
@@ -78,6 +110,71 @@ class ConversationEngine:
                 return next(iter(self.sessions))
         return None
 
+    def notify_booking_requested(self, booking: dict[str, Any]) -> str | None:
+        """Record a pending booking and send one WhatsApp alert to its shop owner (deduped)."""
+        booking_id = str(booking.get("id") or "")
+        with self._lock:
+            self.bus.upsert_booking(booking)
+            if booking_id and booking_id in self._notified_booking_ids:
+                return None
+            if booking_id:
+                self._notified_booking_ids.add(booking_id)
+        owner_id = self.find_owner_for_shop(booking.get("shop_slug", "")) or "demo-owner"
+        whatsapp.send(owner_id, format_booking_alert(booking), bus=self.bus)
+        return owner_id
+
+    def _poll_targets(self) -> list[str]:
+        """Return runtime URLs that the hub should poll when hub is local or DEPLOY=boxlite."""
+        hub_url = os.environ.get("HUB_URL", get_settings().hub_url)
+        force_poll = os.environ.get("HUB_POLL_RUNTIME", "0").strip() == "1"
+        deploy_boxlite = os.environ.get("DEPLOY", "local").strip().lower() == "boxlite"
+        hub_is_local = _is_local_url(hub_url)
+
+        targets: list[str] = []
+        with self._lock:
+            for sess in self.sessions.values():
+                if sess.runtime_url and (force_poll or (hub_is_local and not _is_local_url(sess.runtime_url))):
+                    if sess.runtime_url not in targets:
+                        targets.append(sess.runtime_url)
+        if (deploy_boxlite and hub_is_local) or force_poll:
+            stored_url = (state.load_state().get("RUNTIME_PUBLIC_URL") or "").strip().rstrip("/")
+            if stored_url and stored_url not in targets:
+                targets.append(stored_url)
+        if force_poll:
+            rt = self._rt_url()
+            if rt and rt not in targets:
+                targets.append(rt)
+        return targets
+
+    def poll_pending_bookings_once(self) -> int:
+        """Poll GET /internal/bookings?status=pending on remote/BoxLite runtimes; return new alert count."""
+        targets = self._poll_targets()
+        if not targets:
+            return 0
+        notified = 0
+        headers = {
+            "X-Runtime-Token": self._rt_token(),
+            "X-BoxLite-Skip-Preview-Warning": "true",
+        }
+        for rt_url in targets:
+            try:
+                resp = httpx.get(
+                    f"{rt_url.rstrip('/')}/internal/bookings",
+                    params={"status": "pending"},
+                    headers=headers,
+                    timeout=5.0,
+                    follow_redirects=True,
+                )
+                resp.raise_for_status()
+                data = resp.json()
+                for booking in data.get("bookings", []):
+                    if isinstance(booking, dict) and booking.get("status") == "pending":
+                        if self.notify_booking_requested(booking) is not None:
+                            notified += 1
+            except Exception as exc:
+                logger.debug("Polling runtime %s failed: %s", rt_url, exc)
+        return notified
+
     def _reply(self, owner_id: str, text: str) -> str:
         whatsapp.send(owner_id, text, bus=self.bus)
         return text
@@ -87,19 +184,26 @@ class ConversationEngine:
         promoted = pipeline.promote_to_runtime(
             spec=sess.spec,
             rules_source=sess.rules_source,
-            runtime_url=self._rt_url(),
+            runtime_url=sess.runtime_url or self._rt_url(),
             runtime_token=self._rt_token(),
             bus=self.bus,
         )
+        if not promoted.get("ok"):
+            err = promoted.get("error") or "Deployment failed"
+            return [self._reply(sess.owner_id, f"Could not deploy shop runtime: {err}")]
+
         sess.live_url = promoted["live_url"]
+        sess.runtime_url = promoted.get("runtime_url") or self._rt_url()
         sess.state = "live"
         gap_note = ""
         if report.demand_gaps:
             gap_note = f"\nTip: Customers often ask for {', '.join(report.demand_gaps[:3])} — add prices anytime."
-        msg = (
-            f"You're live ✅ Booking link: {sess.live_url}. "
-            f"AI assistants can now find you via MCP ({promoted['mcp_url']}).{gap_note}"
-        )
+        wk = promoted.get("wellknown") or {}
+        if wk.get("ok"):
+            wk_note = f"AI assistants can now find you on Wellknown ({wk.get('handle') or wk.get('agent_id')}) and via MCP ({promoted['mcp_url']})."
+        else:
+            wk_note = f"AI assistants can now find you via MCP ({promoted['mcp_url']})."
+        msg = f"You're live ✅ Booking link: {sess.live_url}. {wk_note}{gap_note}"
         return [self._reply(sess.owner_id, msg)]
 
     def handle_message(
@@ -268,10 +372,14 @@ class ConversationEngine:
                     return {"state": sess.state, "replies": replies}
 
                 target = pending[0]
+                target_rt = (sess.runtime_url or self._rt_url()).rstrip("/")
                 resp = httpx.post(
-                    f"{self._rt_url()}/internal/bookings/{target['id']}/decision",
+                    f"{target_rt}/internal/bookings/{target['id']}/decision",
                     json={"decision": decision},
-                    headers={"X-Runtime-Token": self._rt_token()},
+                    headers={
+                        "X-Runtime-Token": self._rt_token(),
+                        "X-BoxLite-Skip-Preview-Warning": "true",
+                    },
                     timeout=10.0,
                 )
                 resp.raise_for_status()
@@ -310,7 +418,7 @@ class ConversationEngine:
                 pipeline.promote_to_runtime(
                     sess.spec,
                     sess.rules_source,
-                    runtime_url=self._rt_url(),
+                    runtime_url=sess.runtime_url or self._rt_url(),
                     runtime_token=self._rt_token(),
                     bus=self.bus,
                 )

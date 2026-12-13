@@ -10,13 +10,18 @@ import base64
 import io
 import os
 import shlex
+import shutil
 import tarfile
+import tempfile
 import time
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 from dotenv import load_dotenv
+
+from signboard.config import PROJECT_ROOT, get_settings
 
 load_dotenv()
 
@@ -309,3 +314,183 @@ def remove_box(box_id: str, *, force: bool = True) -> dict[str, Any]:
         params={"force": "true" if force else "false"},
     )
     return res if isinstance(res, dict) else {"deleted": box_id}
+
+
+def _is_local_url(url: str) -> bool:
+    if not url:
+        return True
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    return host in {"", "127.0.0.1", "localhost", "0.0.0.0", "::1"}
+
+
+def _runtime_requirements_text() -> str:
+    return "\n".join(
+        [
+            "fastapi>=0.115.0",
+            "uvicorn>=0.32.0",
+            "httpx>=0.27.0",
+            "pydantic>=2.9.0",
+            "python-dotenv>=1.0.1",
+            "python-multipart>=0.0.12",
+            "pynacl>=1.5.0",
+        ]
+    ) + "\n"
+
+
+def ensure_hub_box(*, create: bool | None = None) -> dict[str, Any]:
+    """Ensure the optional signboard-hub box (auto_stop=0), or skip when running locally."""
+    from signboard.state import update_state
+
+    should_create = (
+        create if create is not None else os.environ.get("DEPLOY_HUB_BOX", "0").strip() == "1"
+    )
+    if not should_create:
+        return {
+            "skipped": True,
+            "name": "signboard-hub",
+            "auto_stop": 0,
+            "reason": "Hub running locally (set DEPLOY_HUB_BOX=1 to provision signboard-hub box)",
+        }
+
+    info = ensure_box("signboard-hub", image=DEFAULT_IMAGE, auto_stop_minutes=0)
+    box_id = _box_id_from(info)
+    update_state({"boxlite": {"hub_box_id": box_id}})
+    return {
+        "skipped": False,
+        "box_id": box_id,
+        "name": info.get("name", "signboard-hub"),
+        "auto_stop": info.get("auto_stop", 0),
+    }
+
+
+def ensure_runtime_box(
+    *,
+    port: int = 8801,
+    runtime_token: str | None = None,
+    hub_url: str | None = None,
+) -> dict[str, Any]:
+    """Create/reuse `signboard-runtime` (auto_stop=0), install runtime, start uvicorn, and store RUNTIME_PUBLIC_URL."""
+    from signboard.state import update_state
+
+    settings = get_settings()
+    token = runtime_token or os.environ.get("RUNTIME_TOKEN") or settings.runtime_token
+    configured_hub = (hub_url or os.environ.get("HUB_URL") or "").strip().rstrip("/")
+    remote_hub = configured_hub if (configured_hub and not _is_local_url(configured_hub)) else ""
+
+    box = ensure_box("signboard-runtime", image=DEFAULT_IMAGE, auto_stop_minutes=0)
+    box_id = _box_id_from(box)
+
+    # Check if uvicorn runtime is already healthy inside this box
+    probe = exec(
+        box_id,
+        f"python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:{int(port)}/health', timeout=2)\" >/dev/null 2>&1 && echo UP || echo DOWN",
+        timeout_s=30.0,
+    )
+    stdout = str(probe.get("stdout") or probe.get("output") or "").strip()
+    if "UP" not in stdout:
+        with tempfile.TemporaryDirectory(prefix="signboard_boxlite_") as tmpdir:
+            stage = Path(tmpdir)
+            shutil.copytree(
+                PROJECT_ROOT / "signboard",
+                stage / "signboard",
+                ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", ".pytest_cache"),
+            )
+            (stage / "requirements.txt").write_text(_runtime_requirements_text(), encoding="utf-8")
+            upload_dir(box_id, stage, "/app")
+
+        exec(
+            box_id,
+            "python3 -m pip install -q -r /app/requirements.txt",
+            timeout_s=300.0,
+        )
+
+    url = public_url(box_id, port).rstrip("/")
+
+    if "UP" not in stdout:
+        env_parts = [
+            f"PYTHONPATH={shlex.quote('/app')}",
+            f"SIGNBOARD_DATA_DIR={shlex.quote('/app/data')}",
+            f"RUNTIME_TOKEN={shlex.quote(token)}",
+            f"PUBLIC_BASE_URL={shlex.quote(url)}",
+        ]
+        if remote_hub:
+            env_parts.append(f"HUB_URL={shlex.quote(remote_hub)}")
+        start_cmd = (
+            f"nohup env {' '.join(env_parts)} python3 -m uvicorn signboard.runtime.app:app "
+            f"--host 0.0.0.0 --port {int(port)} --log-level warning > /tmp/runtime.log 2>&1 &"
+        )
+        exec(box_id, start_cmd, wait=False)
+
+        # Wait until runtime is reachable via its public BoxLite URL
+        last_err: str | None = None
+        for _ in range(30):
+            try:
+                resp = httpx.get(
+                    f"{url}/health",
+                    headers={"X-BoxLite-Skip-Preview-Warning": "true"},
+                    timeout=5.0,
+                    follow_redirects=True,
+                )
+                if resp.status_code == 200:
+                    break
+                last_err = f"HTTP {resp.status_code}"
+            except httpx.HTTPError as exc:
+                last_err = str(exc)
+            time.sleep(1.0)
+        else:
+            raise BoxliteError(f"BoxLite runtime at {url} did not pass /health: {last_err}")
+
+    update_state(
+        {
+            "RUNTIME_PUBLIC_URL": url,
+            "boxlite": {
+                "runtime_box_id": box_id,
+                "runtime_public_url": url,
+                "auto_stop": box.get("auto_stop", 0),
+                "hub_url_pushed": remote_hub or None,
+            },
+        }
+    )
+    return {
+        "box_id": box_id,
+        "name": box.get("name", "signboard-runtime"),
+        "auto_stop": box.get("auto_stop", 0),
+        "public_url": url,
+        "hub_url": remote_hub or None,
+    }
+
+
+def promote(
+    slug: str,
+    bundle: dict[str, Any],
+    *,
+    runtime_url: str | None = None,
+    runtime_token: str | None = None,
+) -> dict[str, Any]:
+    """Promote a shop bundle to the BoxLite runtime via PUT /internal/shops/{slug}."""
+    from signboard.state import load_state
+
+    settings = get_settings()
+    token = runtime_token or os.environ.get("RUNTIME_TOKEN") or settings.runtime_token
+    base = (
+        runtime_url
+        or load_state().get("RUNTIME_PUBLIC_URL")
+        or ""
+    ).strip().rstrip("/")
+    if not base:
+        rt_info = ensure_runtime_box(runtime_token=token)
+        base = str(rt_info["public_url"]).rstrip("/")
+
+    resp = httpx.put(
+        f"{base}/internal/shops/{slug}",
+        json=bundle,
+        headers={
+            "X-Runtime-Token": token,
+            "X-BoxLite-Skip-Preview-Warning": "true",
+        },
+        timeout=20.0,
+        follow_redirects=True,
+    )
+    resp.raise_for_status()
+    return resp.json()

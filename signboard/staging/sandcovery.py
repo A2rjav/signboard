@@ -12,17 +12,26 @@ dependencies, rather than switching to ``deny_all`` post-install.
 
 from __future__ import annotations
 
+import inspect
 import io
 import os
 import shlex
+import shutil
 import tarfile
+import tempfile
 import time
 import uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Callable
+from urllib.parse import urlparse
 
 import httpx
 from dotenv import load_dotenv
+
+from signboard.config import PROJECT_ROOT
+from signboard.models import ShopSpec, StagingReport
+from signboard.staging.suite import run_suite
 
 load_dotenv()
 
@@ -31,7 +40,7 @@ DEFAULT_TIMEOUT = 60.0
 DEFAULT_SLUGS = [
     "sandcovery/2x4:fastest",
     "sandcovery/2x4:cheapest",
-    "sandcovery/nx4:fastest",
+    "sandcovery/1x2:cheapest",
 ]
 PYPI_ALLOWLIST = ["pypi.org", "files.pythonhosted.org"]
 
@@ -60,14 +69,67 @@ def _base_url() -> str:
 def _require_api_key() -> str:
     load_dotenv()
     key = (os.environ.get("SANDCOVERY_API_KEY") or "").strip()
-    if not key:
-        raise SandcoveryError(
-            "SANDCOVERY_API_KEY is not set. Create an API key (ak_...) in the "
-            "Sandcovery dashboard at https://www.sandcovery.com/app (API Keys) "
-            "or provision a trial org via POST https://www.sandcovery.com/api/v1/accountless, "
-            "then add SANDCOVERY_API_KEY=... to .env."
-        )
-    return key
+    if key:
+        return key
+    from signboard.state import load_state
+
+    stored = ((load_state().get("sandcovery") or {}).get("api_key") or "").strip()
+    if stored:
+        return stored
+    raise SandcoveryError(
+        "SANDCOVERY_API_KEY is not set. Create an API key (ak_...) in the "
+        "Sandcovery dashboard at https://www.sandcovery.com/app (API Keys) "
+        "or run `python -m signboard.check_sandcovery --accountless`, "
+        "then add SANDCOVERY_API_KEY=... to .env."
+    )
+
+
+def provision_accountless(source: str = "signboard") -> dict[str, Any]:
+    """Provision an accountless trial key via POST /api/v1/accountless and store in data/state.json."""
+    # Doc: docs/vendor/sandcovery/openapi.json -> paths."/api/v1/accountless".post
+    # (operationId: accountless.provisionAccountless, security: []).
+    data = _request(
+        "POST",
+        "/api/v1/accountless",
+        json_body={"source": source[:100]},
+        timeout=30.0,
+    )
+    if not data.get("api_key"):
+        raise SandcoveryError(f"Accountless response missing api_key: {sorted(data.keys())}")
+    from signboard.state import update_state
+
+    trial_record = {
+        "api_key": data["api_key"],
+        "organization_id": data.get("organization_id"),
+        "expires_at": data.get("expires_at"),
+        "claim_url": data.get("claim_url"),
+        "accountless": True,
+    }
+    update_state({"sandcovery": trial_record})
+    return trial_record
+
+
+def get_or_provision_accountless_key(*, force_new: bool = False) -> tuple[str, dict[str, Any], bool]:
+    """Return (api_key, info_dict, newly_created) from data/state.json or POST /api/v1/accountless."""
+    from signboard.state import load_state
+
+    if not force_new:
+        existing = (load_state().get("sandcovery") or {})
+        key = (existing.get("api_key") or "").strip()
+        exp = existing.get("expires_at")
+        if key:
+            expired = False
+            if isinstance(exp, str) and exp:
+                try:
+                    exp_dt = datetime.fromisoformat(exp.replace("Z", "+00:00"))
+                    expired = exp_dt <= datetime.now(timezone.utc)
+                except ValueError:
+                    expired = False
+            if not expired:
+                return key, existing, False
+
+    trial = provision_accountless()
+    return str(trial["api_key"]), trial, True
 
 
 def _request(
@@ -348,7 +410,9 @@ def run_in_sandbox(
     bundle_dir: Path,
     start_cmd: list[str],
     port: int,
-    suite: Callable[[str], dict[str, Any]],
+    suite: Callable[[str], Any],
+    *,
+    start_env: dict[str, str] | None = None,
 ) -> dict[str, Any]:
     """Stage bundle_dir in a Sandcovery sandbox, run suite(preview_url), and always destroy.
 
@@ -363,7 +427,8 @@ def run_in_sandbox(
     t0 = time.monotonic()
     route_full = preview_route(os_name="linux", route="fastest", size="2x4")
     timings["route_preview_s"] = round(time.monotonic() - t0, 3)
-    route_summary = {
+    route_summary: dict[str, Any] = {
+        "strategy": "fastest",
         "slug": route_full.get("slug"),
         "proof": route_full.get("proof"),
         "refusal": route_full.get("refusal"),
@@ -377,12 +442,40 @@ def run_in_sandbox(
         "slugs": DEFAULT_SLUGS,
         "os": "linux",
         "ports": [port],
-        "ttl_seconds": 600,
+        "ttl_seconds": 240,
         "egress": {"mode": "allowlist", "destinations": PYPI_ALLOWLIST},
     }
 
+    def _step_down_for_budget(exc: SandcoveryError) -> bool:
+        if exc.status_code != 402 and exc.code != "spend_limit_reached":
+            return False
+        if spec.get("slug") != "sandcovery/1x2:cheapest":
+            spec["slug"] = "sandcovery/1x2:cheapest"
+            spec["slugs"] = ["sandcovery/1x2:cheapest"]
+            spec["ttl_seconds"] = 180
+            route_summary["slug"] = "sandcovery/1x2:cheapest"
+            route_summary["budget_fallback"] = "1x2:cheapest_180s"
+            return True
+        if int(spec.get("ttl_seconds") or 180) > 120:
+            spec["ttl_seconds"] = 120
+            route_summary["budget_fallback"] = "1x2:cheapest_120s"
+            return True
+        return False
+
     t0 = time.monotonic()
-    estimate = estimate_cost(api_key, spec)
+    while True:
+        try:
+            estimate = estimate_cost(api_key, spec)
+            route_summary.setdefault("egress_mode", "allowlist" if "egress" in spec else "provider_default")
+            break
+        except SandcoveryError as exc:
+            if "egress" in spec and ("egress" in str(exc).lower() or exc.status_code in (400, 422)):
+                spec.pop("egress", None)
+                route_summary["egress_mode"] = "provider_default"
+            elif _step_down_for_budget(exc):
+                continue
+            else:
+                raise
     timings["estimate_s"] = round(time.monotonic() - t0, 3)
 
     sandbox_id: str | None = None
@@ -392,7 +485,18 @@ def run_in_sandbox(
 
     try:
         t0 = time.monotonic()
-        sbx = create_sandbox(api_key, spec)
+        while True:
+            try:
+                sbx = create_sandbox(api_key, spec)
+                break
+            except SandcoveryError as exc:
+                if "egress" in spec and ("egress" in str(exc).lower() or exc.status_code in (400, 403, 409, 422)):
+                    spec.pop("egress", None)
+                    route_summary["egress_mode"] = "provider_default"
+                elif _step_down_for_budget(exc):
+                    estimate = estimate_cost(api_key, spec)
+                else:
+                    raise
         sandbox_id = str(sbx["id"])
         sbx = wait_until_running(api_key, sbx)
         timings["create_s"] = round(time.monotonic() - t0, 3)
@@ -417,9 +521,19 @@ def run_in_sandbox(
         if req_file.is_file():
             t0 = time.monotonic()
             pip_cmd = (
-                "if command -v python3 >/dev/null 2>&1; then "
-                "python3 -m pip install -q -r requirements.txt; "
-                "else python -m pip install -q -r requirements.txt; fi"
+                "PY=$(command -v python3 || command -v python); "
+                "if ! $PY -m pip --version >/dev/null 2>&1; then "
+                "  $PY -m ensurepip >/dev/null 2>&1 || "
+                "  ($PY -c \"import urllib.request; open('/tmp/get-pip.py','wb').write(urllib.request.urlopen('https://bootstrap.pypa.io/get-pip.py', timeout=20).read())\" && "
+                "  ($PY /tmp/get-pip.py --break-system-packages -q 2>/dev/null || $PY /tmp/get-pip.py -q)) || "
+                "  (apt-get update -qq && DEBIAN_FRONTEND=noninteractive apt-get install -y -qq python3-pip); "
+                "fi; "
+                "if $PY -m pip install --help 2>&1 | grep -q break-system-packages; then "
+                "  $PY -m pip install --break-system-packages -q -r requirements.txt; "
+                "else "
+                "  $PY -m pip install -q -r requirements.txt; "
+                "fi; "
+                "$PY -m uvicorn --version"
             )
             pip_res = exec_command(api_key, sandbox_id, pip_cmd, cwd="/workspace", timeout_seconds=300)
             timings["install_s"] = round(time.monotonic() - t0, 3)
@@ -431,14 +545,60 @@ def run_in_sandbox(
 
         t0 = time.monotonic()
         cmd_str = f"{shlex.join(start_cmd)} > /tmp/server.log 2>&1"
-        exec_detached(api_key, sandbox_id, cmd_str, cwd="/workspace")
+        exec_detached(api_key, sandbox_id, cmd_str, cwd="/workspace", env=start_env)
+        local_probe = exec_command(
+            api_key,
+            sandbox_id,
+            f"PY=$(command -v python3 || command -v python); "
+            f"for i in $(seq 1 20); do "
+            f"  if $PY -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:{int(port)}/health', timeout=2)\" >/dev/null 2>&1; then "
+            f"    echo LOCAL_UP; exit 0; "
+            f"  fi; "
+            f"  sleep 1; "
+            f"done; "
+            f"echo LOCAL_DOWN; tail -n 60 /tmp/server.log 2>/dev/null || true",
+            timeout_seconds=35,
+        )
+        probe_out = str(local_probe.get("stdout") or "")
+        if "LOCAL_UP" not in probe_out:
+            raise SandcoveryError(
+                f"Runtime failed to bind 127.0.0.1:{port} inside sandbox. Log:\n{probe_out.strip()}"
+            )
+
         preview = get_port_preview(api_key, sandbox_id, port)
         preview_url = str(preview["url"])
-        _wait_preview_ready(preview_url, headers=preview.get("headers") or {})
+        parsed_preview = urlparse(preview_url)
+        preview_origin = (
+            f"{parsed_preview.scheme}://{parsed_preview.netloc}"
+            if parsed_preview.scheme and parsed_preview.netloc
+            else preview_url.rstrip("/")
+        )
+        preview_headers: dict[str, str] = dict(preview.get("headers") or {})
+        machine_token = (preview.get("machine_token") or "").strip()
+        if machine_token:
+            preview_headers["Authorization"] = f"Bearer {machine_token}"
+            ready_url = f"{preview_origin}/health"
+        else:
+            ready_url = preview_url
+
+        try:
+            _wait_preview_ready(ready_url, headers=preview_headers, timeout_s=35.0)
+        except SandcoveryError as exc:
+            log_res = exec_command(
+                api_key,
+                sandbox_id,
+                "ps aux | head -n 30; echo '---SERVER LOG---'; tail -n 60 /tmp/server.log 2>/dev/null || true",
+                timeout_seconds=15,
+            )
+            raise SandcoveryError(f"{exc}\nSandbox diagnostics:\n{log_res.get('stdout', '').strip()}") from exc
         timings["start_s"] = round(time.monotonic() - t0, 3)
 
         t0 = time.monotonic()
-        suite_result = suite(preview_url)
+        sig = inspect.signature(suite)
+        if len(sig.parameters) >= 2:
+            suite_result = suite(preview_origin, preview_headers)  # type: ignore[call-arg]
+        else:
+            suite_result = suite(preview_url)
         timings["suite_s"] = round(time.monotonic() - t0, 3)
 
         return {
@@ -459,3 +619,118 @@ def run_in_sandbox(
                 pass
             timings["destroy_s"] = round(time.monotonic() - t0, 3)
         timings["total_s"] = round(time.monotonic() - t_total, 3)
+
+
+def _runtime_requirements_text() -> str:
+    return "\n".join(
+        [
+            "fastapi>=0.115.0",
+            "uvicorn>=0.32.0",
+            "httpx>=0.27.0",
+            "pydantic>=2.9.0",
+            "eval_type_backport>=0.2.0",
+            "python-dotenv>=1.0.1",
+            "python-multipart>=0.0.12",
+            "pynacl>=1.5.0",
+        ]
+    ) + "\n"
+
+
+def _build_staging_bundle(dest_dir: Path, spec: ShopSpec, rules_source: str) -> Path:
+    """Populate dest_dir with the signboard package, minimal requirements.txt, and shop bundle."""
+    shutil.copytree(
+        PROJECT_ROOT / "signboard",
+        dest_dir / "signboard",
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", ".pytest_cache"),
+    )
+    (dest_dir / "requirements.txt").write_text(_runtime_requirements_text(), encoding="utf-8")
+    bundle_dir = dest_dir / "bundle"
+    bundle_dir.mkdir(parents=True, exist_ok=True)
+    (bundle_dir / "spec.json").write_text(spec.model_dump_json(indent=2), encoding="utf-8")
+    rules_file = bundle_dir / "rules.py"
+    rules_file.write_text(rules_source, encoding="utf-8")
+    return rules_file
+
+
+def run_sandcovery_staging(spec: ShopSpec, rules_source: str, port: int = 8801) -> StagingReport:
+    """Stage the runtime + shop bundle in a Sandcovery sandbox, run suite.py, and always destroy."""
+    token = f"sc-stage-{uuid.uuid4().hex[:12]}"
+    t0 = time.perf_counter()
+
+    with tempfile.TemporaryDirectory(prefix="signboard_sc_bundle_") as tmpdir:
+        bundle_root = Path(tmpdir)
+        local_rules_path = _build_staging_bundle(bundle_root, spec, rules_source)
+
+        def _remote_suite(preview_origin: str, headers: dict[str, str]) -> StagingReport:
+            base = preview_origin.rstrip("/")
+            deadline = time.monotonic() + 30.0
+            last_err: str | None = None
+            while time.monotonic() < deadline:
+                try:
+                    r = httpx.get(
+                        f"{base}/health",
+                        headers=headers,
+                        timeout=5.0,
+                        follow_redirects=True,
+                    )
+                    if r.status_code == 200:
+                        break
+                    last_err = f"HTTP {r.status_code}"
+                except httpx.HTTPError as exc:
+                    last_err = str(exc)
+                time.sleep(1.0)
+            else:
+                raise SandcoveryError(f"Runtime inside Sandcovery did not pass /health: {last_err}")
+
+            put_headers = {**headers, "X-Runtime-Token": token}
+            put_resp = httpx.put(
+                f"{base}/internal/shops/{spec.slug}",
+                json={"spec": spec.model_dump(), "rules_source": rules_source},
+                headers=put_headers,
+                timeout=15.0,
+                follow_redirects=True,
+            )
+            put_resp.raise_for_status()
+
+            return run_suite(
+                base_url=base,
+                spec=spec,
+                rules_path=local_rules_path,
+                provider="sandcovery",
+                headers=headers,
+            )
+
+        start_cmd = [
+            "sh",
+            "-c",
+            f"exec $(command -v python3 || command -v python) -m uvicorn "
+            f"signboard.runtime.app:app --host 0.0.0.0 --port {int(port)} --log-level warning",
+        ]
+        res = run_in_sandbox(
+            bundle_dir=bundle_root,
+            start_cmd=start_cmd,
+            port=port,
+            suite=_remote_suite,
+            start_env={
+                "PYTHONPATH": "/workspace",
+                "SIGNBOARD_DATA_DIR": "/tmp/signboard_data",
+                "RUNTIME_TOKEN": token,
+            },
+        )
+
+    report: StagingReport = res["suite_result"]
+    provider_name = str(res.get("provider") or "sandcovery")
+    if not provider_name.startswith("sandcovery"):
+        provider_label = f"sandcovery ({provider_name})"
+    else:
+        provider_label = provider_name
+    duration_s = round(time.perf_counter() - t0, 2)
+    return report.model_copy(
+        update={
+            "provider": provider_label,
+            "route": res.get("route"),
+            "estimate": res.get("estimate"),
+            "attempts": res.get("attempts") or [],
+            "duration_s": duration_s,
+        }
+    )

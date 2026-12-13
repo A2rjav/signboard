@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Callable
@@ -14,11 +15,9 @@ from fastapi import FastAPI, File, Form, Header, HTTPException, Request, UploadF
 from fastapi.responses import HTMLResponse, PlainTextResponse, StreamingResponse
 
 from signboard.config import get_settings
-from signboard.hub import whatsapp
 from signboard.hub.conversation import ConversationEngine
 from signboard.hub.whatsapp import HubEventBus
 from signboard.models import ShopSpec, StagingReport
-from signboard.runtime.store import parse_iso_ist
 
 DASHBOARD_HTML = """<!DOCTYPE html>
 <html lang="en">
@@ -228,7 +227,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         ['owner_check', 'Owner Approval'],
         ['rules_generated', 'Generate Rules'],
         ['staging', 'Staging Contract Suite'],
+        ['boxlite', 'Deploy Runtime (BoxLite)'],
         ['promoted', 'Promoted Runtime'],
+        ['wellknown', 'Register (Wellknown)'],
       ];
       let html = '';
       for (const [key, label] of order) {
@@ -238,11 +239,35 @@ DASHBOARD_HTML = """<!DOCTYPE html>
           const checks = (s.checks || []).map(c =>
             `<div class="${c.passed ? 'chk-pass' : 'chk-fail'}">${c.passed ? '✓' : '✗'} ${esc(c.name)} — ${esc(c.detail)}</div>`
           ).join('');
+          const routeStr = s.route ? (s.route.strategy || s.route.slug || 'local') : '';
+          const estData = s.estimate && s.estimate.data && s.estimate.data[0];
+          const estStr = estData ? `${esc(estData.provider || '')} ~${esc(estData.price_micros ?? '')}µ$` : (s.estimate ? esc(JSON.stringify(s.estimate)) : '');
+          const attemptsList = s.attempts || [];
+          const sbAttempts = attemptsList.flatMap(a => a.sandbox_attempts || []);
+          const metaParts = [
+            routeStr ? `route: <code>${esc(routeStr)}</code>` : '',
+            estStr ? `estimate: <code>${estStr}</code>` : '',
+            `attempts: <code>${attemptsList.length || 1}</code>` + (sbAttempts.length ? ` (sandbox: ${sbAttempts.length})` : ''),
+            `duration: <code>${esc(s.duration_s ?? 0)}s</code>`
+          ].filter(Boolean).join(' · ');
           const qs = (s.owner_questions || []).length ? `<div><b>Questions:</b> ${esc(s.owner_questions.join('; '))}</div>` : '';
           const gaps = (s.demand_gaps || []).length ? `<div><b>Demand gaps:</b> ${esc(s.demand_gaps.join(', '))}</div>` : '';
-          html += `<div class="stage"><div class="stage-title">${label} (${esc(s.provider)}, ${s.duration_s}s)</div>${checks}${qs}${gaps}</div>`;
+          html += `<div class="stage"><div class="stage-title">${label} (${esc(s.provider)}, ${s.duration_s}s)</div><div style="font-size:0.82rem;margin-bottom:4px">${metaParts}</div>${checks}${qs}${gaps}</div>`;
+        } else if (key === 'boxlite') {
+          if (s.status === 'error') {
+            html += `<div class="stage"><div class="stage-title">${label}</div><div class="chk-fail">✗ ${esc(s.error)}</div></div>`;
+          } else {
+            html += `<div class="stage"><div class="stage-title">${label}</div><div>Box ID: <code>${esc(s.box_id)}</code> · auto_stop: <code>${esc(s.auto_stop)}</code></div><div>Public URL: <a href="${esc(s.public_url)}" target="_blank">${esc(s.public_url)}</a></div></div>`;
+          }
         } else if (key === 'promoted') {
           html += `<div class="stage"><div class="stage-title">${label}</div><div>Booking URL: <a href="${esc(s.live_url)}" target="_blank">${esc(s.live_url)}</a></div><div>MCP: <code>${esc(s.mcp_url)}</code></div></div>`;
+        } else if (key === 'wellknown') {
+          if (s.ok === false || s.status === 'error') {
+            html += `<div class="stage"><div class="stage-title">${label}</div><div class="chk-fail">✗ ${esc(s.error || 'Wellknown registration failed')}</div></div>`;
+          } else {
+            const idLabel = [s.handle, s.agent_id].filter(Boolean).join(' / ');
+            html += `<div class="stage"><div class="stage-title">${label}</div><div>Agent: <code>${esc(idLabel)}</code> · status: <code>${esc(s.status)}</code> · claimVerified: <span class="${s.claimVerified ? 'chk-pass' : 'chk-fail'}">${s.claimVerified ? '✓ true' : '✗ false'}</span></div></div>`;
+          }
         } else {
           html += `<div class="stage"><div class="stage-title">${label}</div><div><code>${esc(JSON.stringify(s))}</code></div></div>`;
         }
@@ -303,31 +328,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 """
 
 
-def _format_booking_alert(booking: dict[str, Any]) -> str:
-    via = booking.get("agent_name") or ("Web" if booking.get("channel") == "web" else "AI")
-    svc = booking.get("service_id", "")
-    if booking.get("variant"):
-        svc = f"{svc} ({booking['variant']})"
-    try:
-        dt = parse_iso_ist(booking["start"])
-        hour_str = dt.strftime("%I:%M %p").lstrip("0")
-        when_str = f"{dt.strftime('%a %d %b')} {hour_str}"
-    except Exception:
-        when_str = str(booking.get("start", ""))
-    return (
-        f"New booking request 🔔 {booking.get('customer_name')} (via {via}) · "
-        f"{svc} · {when_str} · ₹{booking.get('quote_inr')}. "
-        "Reply 1 to confirm, 2 to decline."
-    )
-
-
 def create_hub_app(
     runtime_url: str | None = None,
     runtime_token: str | None = None,
     staging_fn: Callable[[ShopSpec, str], StagingReport] | None = None,
 ) -> FastAPI:
     """Create the Signboard Hub FastAPI application."""
-    app = FastAPI(title="Signboard Owner Hub", version="0.1.0")
     bus = HubEventBus()
     engine = ConversationEngine(
         bus=bus,
@@ -335,6 +341,34 @@ def create_hub_app(
         runtime_token=runtime_token,
         staging_fn=staging_fn,
     )
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        stop_event = asyncio.Event()
+
+        async def _poll_loop() -> None:
+            while not stop_event.is_set():
+                try:
+                    await asyncio.to_thread(engine.poll_pending_bookings_once)
+                except Exception:
+                    pass
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=2.0)
+                except asyncio.TimeoutError:
+                    pass
+
+        task = asyncio.create_task(_poll_loop())
+        try:
+            yield
+        finally:
+            stop_event.set()
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+    app = FastAPI(title="Signboard Owner Hub", version="0.1.0", lifespan=lifespan)
     app.state.bus = bus
     app.state.engine = engine
 
@@ -425,11 +459,8 @@ def create_hub_app(
         evt_type = payload.get("type")
         if evt_type == "booking_requested":
             booking = payload.get("booking") or {}
-            bus.upsert_booking(booking)
-            owner_id = engine.find_owner_for_shop(booking.get("shop_slug", "")) or "demo-owner"
-            alert = _format_booking_alert(booking)
-            whatsapp.send(owner_id, alert, bus=bus)
-            return {"ok": True, "notified": owner_id}
+            notified_owner = engine.notify_booking_requested(booking)
+            return {"ok": True, "notified": notified_owner}
 
         return {"ok": True, "ignored": evt_type}
 

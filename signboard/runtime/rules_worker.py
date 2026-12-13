@@ -15,15 +15,24 @@ _RUNNER_SCRIPT = r"""
 import importlib.util
 import json
 import sys
+import types
 
 def main():
     rules_path = sys.argv[1]
     req = json.loads(sys.stdin.read())
     fn_name = req["fn"]
     kwargs = req.get("kwargs", {})
-    spec = importlib.util.spec_from_file_location("shop_rules", rules_path)
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
+    if sys.version_info < (3, 10):
+        with open(rules_path, "r", encoding="utf-8") as f:
+            src = f.read()
+        if "from __future__ import annotations" not in src:
+            src = "from __future__ import annotations\n" + src
+        mod = types.ModuleType("shop_rules")
+        exec(compile(src, rules_path, "exec"), mod.__dict__)
+    else:
+        spec = importlib.util.spec_from_file_location("shop_rules", rules_path)
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
     fn = getattr(mod, fn_name)
     result = fn(**kwargs)
     sys.stdout.write(json.dumps({"ok": True, "result": result}))

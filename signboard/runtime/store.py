@@ -108,10 +108,102 @@ class RuntimeStore:
                     );
                     CREATE INDEX IF NOT EXISTS idx_holds_shop_time
                         ON slot_holds (shop_slug, status, start_iso, end_iso);
+                    CREATE TABLE IF NOT EXISTS runtime_meta (
+                        key TEXT PRIMARY KEY,
+                        value TEXT NOT NULL
+                    );
                     """
                 )
             finally:
                 conn.close()
+
+    def set_meta(self, key: str, value: str) -> None:
+        """Persist a key/value pair in runtime_meta."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                conn.execute(
+                    """
+                    INSERT INTO runtime_meta (key, value) VALUES (?, ?)
+                    ON CONFLICT(key) DO UPDATE SET value = excluded.value
+                    """,
+                    (key, value),
+                )
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+            finally:
+                conn.close()
+
+    def get_meta(self, key: str) -> str | None:
+        """Fetch a value from runtime_meta."""
+        conn = self._connect()
+        try:
+            row = conn.execute("SELECT value FROM runtime_meta WHERE key = ?", (key,)).fetchone()
+            return str(row["value"]) if row else None
+        finally:
+            conn.close()
+
+    def update_shop_wellknown(
+        self,
+        slug: str,
+        wellknown_status: str | None = None,
+        wellknown_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Update Wellknown status/id on an existing shop."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                row = conn.execute(
+                    "SELECT wellknown_status, wellknown_id FROM shops WHERE slug = ?",
+                    (slug,),
+                ).fetchone()
+                if not row:
+                    conn.execute("ROLLBACK")
+                    return None
+                new_status = wellknown_status if wellknown_status is not None else row["wellknown_status"]
+                new_id = wellknown_id if wellknown_id is not None else row["wellknown_id"]
+                conn.execute(
+                    "UPDATE shops SET wellknown_status = ?, wellknown_id = ?, updated_at = ? WHERE slug = ?",
+                    (new_status, new_id, now_ist().isoformat(), slug),
+                )
+                conn.execute("COMMIT")
+                return {
+                    "slug": slug,
+                    "wellknown_status": new_status,
+                    "wellknown_id": new_id,
+                }
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+            finally:
+                conn.close()
+
+    def get_or_create_shop_signing_key_hex(self, slug: str) -> str:
+        """Return the 32-byte Ed25519 seed hex for a shop, generating and persisting it if absent."""
+        shop_dir = self.shops_dir / slug
+        shop_dir.mkdir(parents=True, exist_ok=True)
+        key_path = shop_dir / "receipt_key.json"
+        with self._lock:
+            if key_path.exists():
+                try:
+                    data = json.loads(key_path.read_text(encoding="utf-8"))
+                    if isinstance(data, dict) and data.get("seed_hex"):
+                        return str(data["seed_hex"])
+                except (OSError, json.JSONDecodeError):
+                    pass
+            from nacl.signing import SigningKey
+
+            sk = SigningKey.generate()
+            seed_hex = bytes(sk).hex()
+            key_path.write_text(
+                json.dumps({"seed_hex": seed_hex}, indent=2),
+                encoding="utf-8",
+            )
+            return seed_hex
 
     def upsert_shop(
         self,
@@ -431,16 +523,22 @@ class RuntimeStore:
 
         return self.get_booking(booking_id)
 
-    def list_bookings(self, shop_slug: str | None = None) -> list[Booking]:
+    def list_bookings(self, shop_slug: str | None = None, status: str | None = None) -> list[Booking]:
         conn = self._connect()
         try:
+            clauses: list[str] = []
+            params: list[Any] = []
             if shop_slug:
-                rows = conn.execute(
-                    "SELECT * FROM bookings WHERE shop_slug = ? ORDER BY created_at DESC",
-                    (shop_slug,),
-                ).fetchall()
-            else:
-                rows = conn.execute("SELECT * FROM bookings ORDER BY created_at DESC").fetchall()
+                clauses.append("shop_slug = ?")
+                params.append(shop_slug)
+            if status:
+                clauses.append("status = ?")
+                params.append(status)
+            where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+            rows = conn.execute(
+                f"SELECT * FROM bookings {where} ORDER BY created_at DESC",
+                tuple(params),
+            ).fetchall()
             return [
                 Booking(
                     id=r["id"],

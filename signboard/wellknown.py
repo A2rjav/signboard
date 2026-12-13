@@ -50,7 +50,12 @@ def _base_url() -> str:
 def _api_key() -> str | None:
     load_dotenv()
     key = (os.environ.get("WELLKNOWN_API_KEY") or "").strip()
-    return key or None
+    if key:
+        return key
+    from signboard.state import load_state
+
+    stored = ((load_state().get("wellknown") or {}).get("api_key") or "").strip()
+    return stored or None
 
 
 def _headers(api_key: str | None = None, *, require_key: bool = False) -> dict[str, str]:
@@ -246,6 +251,38 @@ def canonical_receipt_hash(body: dict[str, Any]) -> str:
     #   2. Hash it: hash = hex(sha256(canonical)).
     canonical = json.dumps(body, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
     return hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
+def sign_receipt_hash(hash_hex: str, seed_hex: str | None = None) -> tuple[str, str]:
+    """Sign a 64-char SHA-256 hex digest with Ed25519; return (sig_b64url, pub_b64url)."""
+    import base64
+
+    from nacl.signing import SigningKey
+
+    sk = SigningKey(bytes.fromhex(seed_hex)) if seed_hex else SigningKey.generate()
+    signed = sk.sign(hash_hex.encode("ascii"))
+    sig_b64url = base64.urlsafe_b64encode(signed.signature).rstrip(b"=").decode("ascii")
+    pub_b64url = base64.urlsafe_b64encode(bytes(sk.verify_key)).rstrip(b"=").decode("ascii")
+    return sig_b64url, pub_b64url
+
+
+def verify_receipt_signature_local(hash_hex: str, sig_b64url: str, pub_b64url: str) -> bool:
+    """Verify a base64url Ed25519 signature over hash_hex using PyNaCl."""
+    import base64
+
+    from nacl.exceptions import BadSignatureError
+    from nacl.signing import VerifyKey
+
+    def _b64url_decode(val: str) -> bytes:
+        pad = "=" * ((4 - len(val) % 4) % 4)
+        return base64.urlsafe_b64decode(val + pad)
+
+    try:
+        vk = VerifyKey(_b64url_decode(pub_b64url))
+        vk.verify(hash_hex.encode("ascii"), _b64url_decode(sig_b64url))
+        return True
+    except (BadSignatureError, ValueError):
+        return False
 
 
 def create_receipt(

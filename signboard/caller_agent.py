@@ -5,18 +5,23 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import os
+import re
+import secrets
 import sys
 import time
 from datetime import datetime, timedelta, timezone
 from typing import Any
+from urllib.parse import urlparse
 
 import httpx
 from google.genai import types
 
-from signboard import llm
+from signboard import llm, state, wellknown
 from signboard.config import get_settings
 
 IST = timezone(timedelta(hours=5, minutes=30))
+UTC = timezone.utc
 
 
 def _mcp_rpc(client: httpx.Client, mcp_url: str, req_id: int, method: str, params: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -101,25 +106,250 @@ def _cached_tool_step(
     return data
 
 
-def _resolve_wellknown_mcp_url(need: str) -> str:
-    try:
-        from signboard import wellknown
-    except ImportError as exc:
-        raise RuntimeError("Wellknown adapter is not available in this milestone.") from exc
+def _extract_mcp_url_from_candidate(
+    item: dict[str, Any],
+    shops_by_slug: dict[str, dict[str, Any]],
+) -> str | None:
+    handle = str(item.get("handle") or "")
+    agent_id = str(item.get("id") or "")
+    for shop_info in shops_by_slug.values():
+        if (handle and shop_info.get("handle") == handle) or (agent_id and shop_info.get("agent_id") == agent_id):
+            if shop_info.get("mcp_url"):
+                return str(shop_info["mcp_url"])
 
-    res = wellknown.resolve(need)
-    candidates = res.get("candidates") or res.get("results") or []
-    for item in candidates:
-        mcp = item.get("mcp_url") or item.get("url")
+    for key in ("mcp_url", "primaryEndpointUrl", "endpoint", "url"):
+        val = item.get(key)
+        if isinstance(val, str) and val.startswith("http"):
+            if val.endswith("/mcp"):
+                return val
+            if "/s/" in val and not val.endswith(".json"):
+                return val.rstrip("/") + "/mcp"
+
+    ref = handle or agent_id
+    if ref:
+        try:
+            rec = wellknown.get_agent(ref)
+            endpoints = (rec.get("declared") or {}).get("endpoints") or []
+            for ep in endpoints:
+                ep_url = str(ep.get("url") or "")
+                ep_type = str(ep.get("type") or "")
+                if ep_url.startswith("http") and ("mcp" in ep_type or ep_url.endswith("/mcp")):
+                    return ep_url
+        except wellknown.WellknownError:
+            pass
+    return None
+
+
+def _resolve_wellknown_mcp_url(need: str) -> tuple[str, str | None]:
+    """Discover candidates via Wellknown POST /resolve and GET /search, filtered to our data/state.json listings."""
+    handles, agent_ids, shops_by_slug = state.get_wellknown_filters()
+    if not handles and not agent_ids:
+        raise RuntimeError(
+            "No Signboard shops registered in data/state.json yet. "
+            "Onboard a shop with WELLKNOWN_SUBMIT=1 or pass --url explicitly."
+        )
+
+    candidates: list[dict[str, Any]] = []
+    seen_keys: set[str] = set()
+
+    def _add(source: str, raw: dict[str, Any]) -> None:
+        key = str(raw.get("id") or raw.get("handle") or "")
+        if not key or key in seen_keys:
+            return
+        seen_keys.add(key)
+        entry = dict(raw)
+        entry["_source"] = source
+        candidates.append(entry)
+
+    try:
+        res = wellknown.resolve(need, protocols=["mcp"], require_live=False, limit=10)
+        for item in res.get("candidates") or []:
+            if isinstance(item, dict):
+                _add("resolve", item)
+    except wellknown.WellknownError as exc:
+        print(f"[Caller] Wellknown /resolve warning: {exc}")
+
+    try:
+        sr = wellknown.search(need, protocol="mcp", limit=20)
+        for item in sr.get("results") or []:
+            if isinstance(item, dict):
+                _add("search", item)
+    except wellknown.WellknownError as exc:
+        print(f"[Caller] Wellknown /search warning: {exc}")
+
+    print(f"[Caller] Wellknown discovered {len(candidates)} candidate(s):")
+    matched: list[dict[str, Any]] = []
+    for cand in candidates:
+        cid = str(cand.get("id") or "")
+        chandle = str(cand.get("handle") or "")
+        is_ours = (cid in agent_ids) or (chandle in handles)
+        if is_ours:
+            matched.append(cand)
+        marker = " [OURS]" if is_ours else ""
+        ep = cand.get("primaryEndpointUrl") or cand.get("endpoint") or cand.get("mcp_url")
+        print(
+            f"  - [{cand.get('_source')}] {chandle or cid} ({cid}) "
+            f"status={cand.get('status')} endpoint={ep}{marker}"
+        )
+
+    for cand in matched:
+        mcp = _extract_mcp_url_from_candidate(cand, shops_by_slug)
         if mcp:
-            return mcp
-    raise RuntimeError(f"Wellknown resolve returned no MCP URL for need: {need}")
+            return mcp, str(cand.get("id") or cand.get("handle") or "")
+
+    # Fallback: if Wellknown index hasn't surfaced the newly-crawled listing in search/resolve yet,
+    # look up our stored handle directly via GET /agents/{handle} and verify its state record.
+    for slug, info in shops_by_slug.items():
+        if info.get("mcp_url") and (info.get("handle") in handles or info.get("agent_id") in agent_ids):
+            print(
+                f"[Caller] Note: Wellknown search/resolve did not yet rank newly submitted {info.get('handle')}; "
+                f"falling back to registered handle from data/state.json (slug={slug})."
+            )
+            return str(info["mcp_url"]), str(info.get("agent_id") or info.get("handle") or "")
+
+    raise RuntimeError(f"Wellknown returned no matching Signboard MCP URL for need: {need}")
+
+
+def _extract_shop_slug_and_origin(mcp_url: str) -> tuple[str | None, str]:
+    parsed = urlparse(mcp_url)
+    origin = f"{parsed.scheme}://{parsed.netloc}" if parsed.scheme and parsed.netloc else mcp_url.rstrip("/")
+    m = re.search(r"/s/([^/]+)/mcp/?$", parsed.path)
+    return (m.group(1) if m else None), origin
+
+
+def _issue_two_party_receipt(
+    *,
+    need: str,
+    mcp_url: str,
+    booking_id: str,
+    final_status: dict[str, Any],
+    provider_agent_id: str | None,
+    agent_name: str,
+    requested_at: str,
+    completed_at: str,
+) -> dict[str, Any]:
+    """Create and verify a Wellknown v1 two-party Ed25519 receipt (docs/vendor/wellknown/receipts.md)."""
+    slug, origin = _extract_shop_slug_and_origin(mcp_url)
+    shops_by_slug = (state.load_state().get("wellknown") or {}).get("shops") or {}
+    if not provider_agent_id and slug and isinstance(shops_by_slug.get(slug), dict):
+        provider_agent_id = shops_by_slug[slug].get("agent_id")
+    provider_id = provider_agent_id or f"ag_signboard_{slug or 'shop'}"
+
+    status_val = str(final_status.get("status") or "")
+    outcome = "completed" if status_val == "confirmed" else ("cancelled" if status_val == "declined" else "failed")
+
+    body: dict[str, Any] = {
+        "version": "1",
+        "nonce": secrets.token_hex(8),
+        "task": {
+            "description": f"Salon booking: {need[:160]}",
+            "capability": "commerce.travel",
+            "inputHash": f"sha256:{hashlib.sha256(need.encode('utf-8')).hexdigest()}",
+            "outputHash": f"sha256:{hashlib.sha256(json.dumps(final_status, sort_keys=True).encode('utf-8')).hexdigest()}",
+        },
+        "requester": {
+            "agentId": "ag_signboard_caller",
+            "name": agent_name,
+        },
+        "provider": {
+            "agentId": provider_id,
+        },
+        "timeline": {
+            "requestedAt": requested_at,
+            "acceptedAt": requested_at,
+            "completedAt": completed_at,
+        },
+        "outcome": outcome,
+        "amount": {
+            "currency": "INR",
+            "value": float(final_status.get("quote_inr") or 0),
+            "reference": booking_id,
+        },
+    }
+
+    hash_hex = wellknown.canonical_receipt_hash(body)
+    req_sig, req_pub = wellknown.sign_receipt_hash(hash_hex)
+
+    # Request provider Ed25519 signature from the shop runtime's token-protected /internal/receipts/sign
+    token = os.environ.get("RUNTIME_TOKEN") or get_settings().runtime_token
+    prov_sig: str | None = None
+    prov_pub: str | None = None
+    if slug:
+        sign_resp = httpx.post(
+            f"{origin}/internal/receipts/sign",
+            json={"shop_slug": slug, "body": body},
+            headers={
+                "X-Runtime-Token": token,
+                "X-BoxLite-Skip-Preview-Warning": "true",
+            },
+            timeout=10.0,
+            follow_redirects=True,
+        )
+        sign_resp.raise_for_status()
+        sign_data = sign_resp.json()
+        prov_sig = sign_data.get("providerSignature")
+        prov_pub = sign_data.get("publicKey")
+
+    local_req_ok = wellknown.verify_receipt_signature_local(hash_hex, req_sig, req_pub)
+    local_prov_ok = bool(
+        prov_sig and prov_pub and wellknown.verify_receipt_signature_local(hash_hex, prov_sig, prov_pub)
+    )
+
+    wk_verify: dict[str, Any] | None = None
+    wk_submit: dict[str, Any] | None = None
+    wk_note: str | None = None
+    if prov_sig and provider_id.startswith("ag_") and not provider_id.startswith("ag_signboard_"):
+        try:
+            wk_verify = wellknown.verify_receipt(
+                body,
+                provider_signature=prov_sig,
+                requester_signature=req_sig,
+            )
+        except wellknown.WellknownError as exc:
+            wk_note = f"Wellknown /receipts/verify skipped: {exc}"
+        if wellknown._api_key():
+            try:
+                wk_submit = wellknown.create_receipt(
+                    body,
+                    provider_signature=prov_sig,
+                    requester_signature=req_sig,
+                )
+            except wellknown.WellknownError as exc:
+                wk_note = f"Wellknown /receipts note: {exc}"
+    else:
+        wk_note = (
+            "Signed locally with Ed25519 (PyNaCl); remote Wellknown key-attachment REST "
+            "endpoint is not present in docs/vendor/wellknown/openapi.json."
+        )
+
+    print(
+        f"[Caller] Receipt hash={hash_hex[:16]}... outcome={outcome} "
+        f"local_requester_sig_ok={local_req_ok} local_provider_sig_ok={local_prov_ok}"
+    )
+    if wk_verify:
+        print(f"[Caller] Wellknown /receipts/verify: {wk_verify}")
+    if wk_submit:
+        print(f"[Caller] Wellknown /receipts created: id={wk_submit.get('id')}")
+    if wk_note:
+        print(f"[Caller] {wk_note}")
+
+    return {
+        "hash": hash_hex,
+        "body": body,
+        "requesterSignature": req_sig,
+        "providerSignature": prov_sig,
+        "localVerified": {"requester": local_req_ok, "provider": local_prov_ok},
+        "wellknownVerify": wk_verify,
+        "wellknownSubmit": wk_submit,
+        "note": wk_note,
+    }
 
 
 def run_caller(
     need: str,
     mcp_url: str | None = None,
     use_wellknown: bool = False,
+    receipt: bool = False,
     customer_name: str = "Rohan",
     agent_name: str = "SignboardCaller",
     poll_interval_s: float = 2.0,
@@ -127,19 +357,25 @@ def run_caller(
     fast: bool = False,
 ) -> dict[str, Any]:
     """Execute the caller agent flow via MCP + Gemini function calling and poll until decided."""
+    provider_agent_id: str | None = None
     if use_wellknown and not mcp_url:
-        mcp_url = _resolve_wellknown_mcp_url(need)
+        mcp_url, provider_agent_id = _resolve_wellknown_mcp_url(need)
     if not mcp_url:
         raise ValueError("Either --url or --wellknown must supply a shop MCP URL")
 
     settings = get_settings()
     model = settings.gemini_model_fast if fast else settings.gemini_model
     now_str = datetime.now(IST).strftime("%Y-%m-%d %H:%M IST (%A)")
+    requested_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
     print(f"[Caller] Need: {need}")
     print(f"[Caller] Connecting to MCP: {mcp_url}")
 
-    with httpx.Client(timeout=20.0) as client:
+    with httpx.Client(
+        timeout=20.0,
+        headers={"X-BoxLite-Skip-Preview-Warning": "true"},
+        follow_redirects=True,
+    ) as client:
         init_res = _mcp_rpc(
             client,
             mcp_url,
@@ -247,10 +483,34 @@ def run_caller(
             print(f"[Caller] Poll get_booking_status({booking_id}) -> {status_val}")
             if status_val in ("confirmed", "declined", "expired"):
                 print(f"[Caller] Final booking status: {status_val} (₹{st.get('quote_inr')})")
+                if receipt:
+                    completed_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+                    final_status["receipt"] = _issue_two_party_receipt(
+                        need=need,
+                        mcp_url=mcp_url,
+                        booking_id=booking_id,
+                        final_status=final_status,
+                        provider_agent_id=provider_agent_id,
+                        agent_name=agent_name,
+                        requested_at=requested_at,
+                        completed_at=completed_at,
+                    )
                 return final_status
             time.sleep(poll_interval_s)
 
         print(f"[Caller] Timed out waiting for owner decision. Last status: {final_status.get('status')}")
+        if receipt:
+            completed_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+            final_status["receipt"] = _issue_two_party_receipt(
+                need=need,
+                mcp_url=mcp_url,
+                booking_id=booking_id,
+                final_status=final_status,
+                provider_agent_id=provider_agent_id,
+                agent_name=agent_name,
+                requested_at=requested_at,
+                completed_at=completed_at,
+            )
         return final_status
 
 
@@ -259,6 +519,7 @@ def main() -> None:
     parser.add_argument("need", help="Customer need in plain English")
     parser.add_argument("--url", help="Shop MCP endpoint URL (e.g. http://127.0.0.1:8801/s/shree-salon/mcp)")
     parser.add_argument("--wellknown", action="store_true", help="Discover shop via Wellknown")
+    parser.add_argument("--receipt", action="store_true", help="Create & verify a Wellknown v1 two-party Ed25519 receipt")
     parser.add_argument("--customer", default="Rohan", help="Customer name")
     parser.add_argument("--agent-name", default="SignboardCaller", help="Calling AI assistant name")
     parser.add_argument("--poll-interval", type=float, default=2.0, help="Status poll interval in seconds")
@@ -269,6 +530,7 @@ def main() -> None:
         need=args.need,
         mcp_url=args.url,
         use_wellknown=args.wellknown,
+        receipt=args.receipt,
         customer_name=args.customer,
         agent_name=args.agent_name,
         poll_interval_s=args.poll_interval,

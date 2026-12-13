@@ -35,6 +35,21 @@ class BookingDecision(BaseModel):
     decision: str
 
 
+class WellknownVerifyPayload(BaseModel):
+    token: str | None = None
+    snippet: str | None = None
+
+
+class ShopWellknownUpdate(BaseModel):
+    wellknown_status: str | None = None
+    wellknown_id: str | None = None
+
+
+class ReceiptSignRequest(BaseModel):
+    shop_slug: str
+    body: dict[str, Any]
+
+
 def _base_url(request: Request) -> str:
     configured = os.environ.get("PUBLIC_BASE_URL", "").strip().rstrip("/")
     if configured:
@@ -66,6 +81,13 @@ def create_runtime_app(
         shops = store.list_shops()
         specs = [s["spec"] for s in shops]
         return JSONResponse(build_directory_agent_card(specs, _base_url(request)))
+
+    @app.get("/.well-known/wellknown-verify.txt", response_class=PlainTextResponse)
+    def wellknown_verify_txt() -> PlainTextResponse:
+        content = store.get_meta("wellknown_verify_txt")
+        if not content:
+            raise HTTPException(status_code=404, detail="No Wellknown verification token configured")
+        return PlainTextResponse(content)
 
     @app.get("/s/{slug}", response_class=HTMLResponse)
     def shop_page(slug: str, request: Request) -> HTMLResponse:
@@ -254,11 +276,61 @@ def create_runtime_app(
     @app.get("/internal/bookings")
     def internal_list_bookings(
         shop_slug: str | None = None,
+        status: str | None = None,
         x_runtime_token: str | None = Header(default=None),
     ) -> dict[str, Any]:
         _verify_token(x_runtime_token)
-        bookings = store.list_bookings(shop_slug=shop_slug)
+        bookings = store.list_bookings(shop_slug=shop_slug, status=status)
         return {"ok": True, "bookings": [b.model_dump() for b in bookings]}
+
+    @app.put("/internal/wellknown/verify")
+    def internal_set_wellknown_verify(
+        payload: WellknownVerifyPayload,
+        x_runtime_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _verify_token(x_runtime_token)
+        raw = (payload.snippet or payload.token or "").strip()
+        if not raw:
+            raise HTTPException(status_code=400, detail="Provide 'token' or 'snippet'")
+        content = raw if raw.startswith("wellknown-verify=") else f"wellknown-verify={raw}"
+        store.set_meta("wellknown_verify_txt", content + "\n")
+        return {"ok": True, "path": "/.well-known/wellknown-verify.txt"}
+
+    @app.patch("/internal/shops/{slug}/wellknown")
+    def internal_update_shop_wellknown(
+        slug: str,
+        payload: ShopWellknownUpdate,
+        x_runtime_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _verify_token(x_runtime_token)
+        updated = store.update_shop_wellknown(
+            slug=slug,
+            wellknown_status=payload.wellknown_status,
+            wellknown_id=payload.wellknown_id,
+        )
+        if updated is None:
+            raise HTTPException(status_code=404, detail=f"Shop '{slug}' not found")
+        return {"ok": True, **updated}
+
+    @app.post("/internal/receipts/sign")
+    def internal_sign_receipt(
+        payload: ReceiptSignRequest,
+        x_runtime_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _verify_token(x_runtime_token)
+        if not store.get_shop(payload.shop_slug):
+            raise HTTPException(status_code=404, detail=f"Shop '{payload.shop_slug}' not found")
+        from signboard import wellknown
+
+        seed_hex = store.get_or_create_shop_signing_key_hex(payload.shop_slug)
+        hash_hex = wellknown.canonical_receipt_hash(payload.body)
+        sig_b64url, pub_b64url = wellknown.sign_receipt_hash(hash_hex, seed_hex=seed_hex)
+        return {
+            "ok": True,
+            "hash": hash_hex,
+            "providerSignature": sig_b64url,
+            "publicKey": pub_b64url,
+        }
 
     return app
 

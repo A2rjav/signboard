@@ -9,7 +9,6 @@ from pathlib import Path
 
 from pydantic import BaseModel
 
-from signboard import llm
 from signboard.config import get_settings
 from signboard.models import ShopSpec
 
@@ -151,6 +150,8 @@ def generate_rules(
     fast: bool = False,
 ) -> str:
     """Generate rules.py source using Gemini and validate it via AST."""
+    from signboard import llm
+
     prompt = _build_rules_prompt(spec=spec, owner_rules_text=owner_rules_text, failures=failures)
     result = llm.json_call(prompt=prompt, schema=GeneratedRules, fast=fast)
     code = _strip_code_fences(result.code)
