@@ -1,0 +1,213 @@
+1
+00:00:00,300 --> 00:00:03,462
+This is Shree Unisex Salon in Bengaluru.
+
+2
+00:00:03,462 --> 00:00:08,456
+Two chairs, one owner, and a phone that
+never stops ringing.
+
+3
+00:00:08,456 --> 00:00:11,913
+More and more of those calls are not
+people.
+
+4
+00:00:11,913 --> 00:00:18,720
+They are AI agents, asking for prices and
+free slots, while the owner has scissors
+
+5
+00:00:18,720 --> 00:00:19,716
+in her hand.
+
+6
+00:00:20,000 --> 00:00:24,900
+Google's Ask for Me already phones local
+businesses on a customer's behalf.
+
+7
+00:00:24,900 --> 00:00:29,069
+And when an AI cannot reach a shop, it
+guesses.
+
+8
+00:00:29,069 --> 00:00:34,863
+One pizzeria owner said Google's AI was
+promising specials that did not exist, and
+
+9
+00:00:34,863 --> 00:00:37,831
+angry customers were yelling at her staff.
+
+10
+00:00:37,831 --> 00:00:43,136
+Small shops are being called by machines,
+and misquoted by them.
+
+11
+00:00:43,433 --> 00:00:46,314
+AI agents don't need to ring.
+
+12
+00:00:46,314 --> 00:00:49,733
+They need something they can read, and
+book.
+
+13
+00:00:49,733 --> 00:00:52,602
+A signboard, for machines.
+
+14
+00:00:52,602 --> 00:00:55,097
+That is Signboard.
+
+15
+00:00:55,400 --> 00:00:57,463
+The owner does one thing.
+
+16
+00:00:57,463 --> 00:01:01,732
+She sends a photo of her printed price
+list on WhatsApp.
+
+17
+00:01:01,732 --> 00:01:07,188
+Gemini reads all nineteen services and
+prices, and sends them back.
+
+18
+00:01:07,188 --> 00:01:10,081
+She replies one, to approve.
+
+19
+00:01:10,081 --> 00:01:12,606
+That is the entire setup.
+
+20
+00:01:12,606 --> 00:01:16,987
+Behind the scenes, Signboard turns her
+rules into code.
+
+21
+00:01:16,987 --> 00:01:22,117
+And because generated code cannot be
+trusted, it boots the shop inside a
+
+22
+00:01:22,117 --> 00:01:28,030
+Sandcovery sandbox and attacks it: exact
+quotes, closed days, prompt injection, and
+
+23
+00:01:28,030 --> 00:01:30,737
+twenty bookings racing for two chairs.
+
+24
+00:01:30,737 --> 00:01:33,606
+Seven out of seven checks pass.
+
+25
+00:01:33,606 --> 00:01:36,608
+Only then does it go live.
+
+26
+00:01:36,933 --> 00:01:43,026
+BoxLite hosts the shop's booking page,
+with machine-readable prices, an agent
+
+27
+00:01:43,026 --> 00:01:45,083
+card, and an MCP endpoint.
+
+28
+00:01:45,083 --> 00:01:51,041
+And the shop is listed on Wellknown, the
+registry where AI agents look for
+
+29
+00:01:51,041 --> 00:01:51,765
+services.
+
+30
+00:01:52,067 --> 00:01:56,329
+Now watch an AI agent that has never heard
+of this salon.
+
+31
+00:01:56,329 --> 00:02:02,510
+A customer asks for a men's haircut near
+Indiranagar, tomorrow at six, under four
+
+32
+00:02:02,510 --> 00:02:03,655
+hundred rupees.
+
+33
+00:02:03,655 --> 00:02:09,179
+The agent searches Wellknown, finds twenty
+candidates, and picks Shree.
+
+34
+00:02:09,179 --> 00:02:16,071
+It connects over MCP, lists the services,
+gets the exact price, checks the slots,
+
+35
+00:02:16,071 --> 00:02:18,029
+and requests a booking.
+
+36
+00:02:18,029 --> 00:02:20,474
+Nothing is confirmed yet.
+
+37
+00:02:20,474 --> 00:02:23,505
+The owner gets one WhatsApp message.
+
+38
+00:02:23,505 --> 00:02:25,523
+She taps one.
+
+39
+00:02:25,523 --> 00:02:30,823
+Confirmed, at three hundred rupees, with
+signed receipts for both sides.
+
+40
+00:02:30,823 --> 00:02:32,761
+No phone call.
+
+41
+00:02:32,761 --> 00:02:35,219
+No made-up price.
+
+42
+00:02:35,533 --> 00:02:38,358
+Sandcovery proves the code is safe.
+
+43
+00:02:38,358 --> 00:02:41,377
+BoxLite keeps the shop online.
+
+44
+00:02:41,377 --> 00:02:44,152
+Wellknown makes it discoverable.
+
+45
+00:02:44,152 --> 00:02:48,613
+And the owner stays in control of every
+single booking.
+
+46
+00:02:48,900 --> 00:02:50,325
+One photo.
+
+47
+00:02:50,325 --> 00:02:54,875
+A shop that AI agents can book, instead of
+ring.
+
+48
+00:02:54,875 --> 00:02:56,892
+Signboard.

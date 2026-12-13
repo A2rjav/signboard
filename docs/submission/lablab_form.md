@@ -36,7 +36,7 @@ Small shops are being hit from two sides: AI caller agents (Google "Ask for Me",
 
 Signboard turns one WhatsApp rate-card photo into a verified storefront and AI endpoint without dashboards or code:
 1. Gemini (`gemini-3.5-flash`) reads the photo and replies on WhatsApp/phone mirror for `1` approval (or `2=200` fixes).
-2. The owner texts plain-language rules ("Tuesday closed, after 7pm ₹50 extra, 2 chairs"). Signboard generates `rules.py` and runs a 7-check contract suite inside **Sandcovery** (`sandcovery (ec2)`, our Sandcovery account, 50.04s): schema/injection fuzzing, cross-surface price equality, closed-day refusal, and a 20-parallel slot race test (`2` holds, `18` `slot_full`).
+2. The owner texts plain-language rules ("Tuesday closed, after 7pm ₹50 extra, 2 chairs"). Signboard generates `rules.py` and runs a 7-check contract suite inside **Sandcovery** (`sandcovery (ec2)`, our Sandcovery account, 49.8s): schema/injection fuzzing, cross-surface price equality, closed-day refusal, and a 20-parallel slot race test (`2` holds, `18` `slot_full`).
 3. **BoxLite** hosts the multi-tenant runtime (`wvlfjmrWADrq`, `auto_stop=0`) serving `/s/{slug}` (HTML, schema.org JSON-LD, `llms.txt`), an A2A Agent Card, and stateless MCP (`2025-06-18`) at `https://8801-d-77766c666a6d725741447271.proxy.boxlite.ai/s/shree-unisex-salon`.
 4. **Wellknown** registers and claims `shree-unisex-salon` (`ag_3aduuu33ppjz`, `claimVerified=true`, `status=live`, 5 MCP tools observed) so caller agents resolve and book instead of ringing.
 

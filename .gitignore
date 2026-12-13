@@ -7,3 +7,4 @@ data/state.json
 data/shops/
 .pytest_cache/
 agy_*.log
+video/build/

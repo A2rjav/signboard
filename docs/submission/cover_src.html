@@ -4,21 +4,27 @@
 <meta charset="UTF-8" />
 <meta name="viewport" content="width=1280, initial-scale=1.0" />
 <title>Signboard — AI agents book, not ring.</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@500;600;700&family=Geist:wght@400;500;600;700;800&family=Rozha+One&display=swap" rel="stylesheet" />
 <style>
   :root {
-    --red: #8B1E22;
-    --red-dark: #5E1215;
-    --cream: #F5EBDD;
-    --cream-light: #FCF6EC;
-    --brass: #B8925A;
-    --brass-light: #D9B77E;
-    --dark: #1F1410;
-    --muted: #5A4338;
-    --ok: #1E663A;
-    --ok-bg: #E7F5EC;
-    --wa-header: #0E5A49;
-    --wa-bg: #EAE1D3;
-    --wa-sent: #D7F4D2;
+    --bg: #FBF4EA;
+    --surface: #FFFFFF;
+    --line: #EBD8C1;
+    --ink: #261711;
+    --body: #563F31;
+    --fascia-top: #3A2318;
+    --fascia-bot: #2B1912;
+    --fascia-ink: #F5B316;
+    --fascia-sub: #FCEFE3;
+    --saffron: #F5A511;
+    --vermilion: #C2410C;
+    --ok: #2E7D4F;
+    --ok-bg: #E3F3E8;
+    --wa-header: #145342;
+    --wa-bg: #EFE6D8;
+    --wa-sent: #DCF4DF;
   }
 
   * {
@@ -31,51 +37,92 @@
     width: 1280px;
     height: 720px;
     overflow: hidden;
-    background: var(--dark);
-    color: var(--dark);
-    font-family: "Segoe UI", "Trebuchet MS", system-ui, -apple-system, sans-serif;
+    background: var(--bg);
+    color: var(--ink);
+    font-family: "Geist", "Segoe UI", system-ui, -apple-system, sans-serif;
     -webkit-font-smoothing: antialiased;
   }
 
   .canvas {
     width: 1280px;
     height: 720px;
-    background: var(--cream);
-    border: 8px solid var(--red);
+    background:
+      radial-gradient(circle at 50% 45%, rgba(245, 165, 17, 0.10) 0%, rgba(251, 244, 234, 0) 68%),
+      var(--bg);
     position: relative;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
   }
 
-  /* TOP HEADER */
-  .top-bar {
-    background: linear-gradient(180deg, var(--red) 0%, var(--red-dark) 100%);
-    border-bottom: 4px solid var(--brass);
-    padding: 16px 36px 14px 36px;
+  /* TOP PAINTED SIGNBOARD HEADER */
+  .top-board {
+    background: linear-gradient(180deg, var(--fascia-top) 0%, var(--fascia-bot) 100%);
+    border-bottom: 5px solid var(--vermilion);
+    padding: 18px 40px 16px 40px;
     display: flex;
-    align-items: baseline;
+    align-items: center;
     justify-content: space-between;
     position: relative;
     z-index: 2;
   }
 
+  .top-board::before {
+    content: "";
+    position: absolute;
+    inset: 7px;
+    border: 2px solid rgba(245, 179, 22, 0.45);
+    border-radius: 4px;
+    pointer-events: none;
+  }
+
+  .screw {
+    position: absolute;
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: rgba(245, 179, 22, 0.55);
+    pointer-events: none;
+    z-index: 3;
+  }
+  .screw.tl { top: 14px; left: 14px; }
+  .screw.tr { top: 14px; right: 14px; }
+  .screw.bl { bottom: 14px; left: 14px; }
+  .screw.br { bottom: 14px; right: 14px; }
+
+  .brand-lockup {
+    display: flex;
+    flex-direction: column;
+    gap: 5px;
+    position: relative;
+    z-index: 2;
+  }
+
   .wordmark {
-    font-family: Georgia, "Times New Roman", serif;
+    font-family: "Rozha One", Georgia, serif;
+    font-weight: 400;
     font-size: 56px;
-    font-weight: 700;
-    color: var(--cream);
-    letter-spacing: 0.5px;
-    line-height: 1;
-    text-shadow: 0 2px 0 rgba(31, 20, 16, 0.45);
+    color: var(--fascia-ink);
+    letter-spacing: 0.2px;
+    line-height: 0.96;
+  }
+
+  .wordmark-rule {
+    width: 100%;
+    height: 4px;
+    background: var(--vermilion);
+    border-radius: 2px;
   }
 
   .tagline {
-    font-size: 32px;
-    font-weight: 700;
-    color: var(--brass-light);
-    letter-spacing: 0.3px;
-    line-height: 1;
+    font-family: "Rozha One", Georgia, serif;
+    font-weight: 400;
+    font-size: 36px;
+    color: var(--fascia-sub);
+    letter-spacing: 0.2px;
+    line-height: 1.05;
+    position: relative;
+    z-index: 2;
   }
 
   /* MAIN 3-PANEL FLOW */
@@ -84,7 +131,7 @@
     display: flex;
     align-items: stretch;
     justify-content: space-between;
-    padding: 20px 30px 18px 30px;
+    padding: 20px 30px 24px 30px;
     gap: 10px;
     position: relative;
     z-index: 2;
@@ -93,13 +140,13 @@
 
   .panel {
     flex: 1;
-    background: var(--cream-light);
-    border: 2.5px solid var(--brass);
-    border-radius: 14px;
-    padding: 14px 16px 16px 16px;
+    background: var(--surface);
+    border: 2px solid var(--ink);
+    box-shadow: 6px 6px 0 var(--saffron);
+    border-radius: 10px;
+    padding: 15px 17px 17px 17px;
     display: flex;
     flex-direction: column;
-    box-shadow: 0 6px 18px rgba(31, 20, 16, 0.12);
     min-width: 0;
   }
 
@@ -109,73 +156,75 @@
     gap: 10px;
     margin-bottom: 12px;
     padding-bottom: 10px;
-    border-bottom: 2px solid rgba(184, 146, 90, 0.35);
+    border-bottom: 2px solid var(--line);
   }
 
   .step-num {
-    width: 34px;
-    height: 34px;
+    width: 32px;
+    height: 32px;
     border-radius: 50%;
-    background: var(--red);
-    color: var(--cream);
-    border: 2px solid var(--brass);
-    font-size: 20px;
+    background: var(--vermilion);
+    color: #FFFFFF;
+    border: 2px solid var(--ink);
+    font-size: 18px;
     font-weight: 800;
     display: flex;
     align-items: center;
     justify-content: center;
     flex-shrink: 0;
+    line-height: 1;
   }
 
   .panel-title {
-    font-size: 23px;
-    font-weight: 800;
-    color: var(--dark);
-    letter-spacing: -0.2px;
-    line-height: 1.1;
+    font-family: "Rozha One", Georgia, serif;
+    font-weight: 400;
+    font-size: 27px;
+    color: var(--ink);
+    letter-spacing: 0.1px;
+    line-height: 1.08;
+    white-space: nowrap;
   }
 
   .arrow-col {
     display: flex;
     align-items: center;
     justify-content: center;
-    width: 42px;
+    width: 38px;
     flex-shrink: 0;
   }
 
   .arrow-badge {
-    width: 40px;
-    height: 40px;
+    width: 36px;
+    height: 36px;
     border-radius: 50%;
-    background: var(--red);
-    border: 2.5px solid var(--brass);
-    color: var(--cream);
-    font-size: 24px;
-    font-weight: 900;
+    background: var(--vermilion);
+    border: 2px solid var(--ink);
+    box-shadow: 3px 3px 0 var(--saffron);
+    color: #FFFFFF;
+    font-size: 20px;
+    font-weight: 800;
     display: flex;
     align-items: center;
     justify-content: center;
-    box-shadow: 0 4px 10px rgba(31, 20, 16, 0.22);
     line-height: 1;
   }
 
-  /* PANEL 1: PHONE WITH WHATSAPP */
+  /* PANEL 1: WHATSAPP PHONE */
   .phone-shell {
     flex: 1;
-    background: var(--dark);
-    border-radius: 22px;
-    padding: 8px;
-    border: 2px solid var(--brass);
+    background: var(--ink);
+    border-radius: 20px;
+    padding: 7px;
+    border: 2px solid var(--ink);
     display: flex;
     flex-direction: column;
-    box-shadow: 0 6px 14px rgba(31, 20, 16, 0.22);
     min-height: 0;
   }
 
   .phone-screen {
     flex: 1;
     background: var(--wa-bg);
-    border-radius: 15px;
+    border-radius: 14px;
     overflow: hidden;
     display: flex;
     flex-direction: column;
@@ -185,11 +234,11 @@
   .wa-top {
     background: var(--wa-header);
     color: #FFFFFF;
-    padding: 8px 14px;
+    padding: 8px 13px;
     display: flex;
     align-items: center;
     justify-content: space-between;
-    font-size: 16px;
+    font-size: 15px;
     font-weight: 700;
   }
 
@@ -203,11 +252,11 @@
 
   .wa-chat {
     flex: 1;
-    padding: 10px 12px;
+    padding: 10px 11px;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    gap: 10px;
+    gap: 8px;
     min-height: 0;
   }
 
@@ -215,18 +264,18 @@
     align-self: flex-end;
     width: 92%;
     background: var(--wa-sent);
-    border: 1px solid rgba(30, 102, 58, 0.25);
-    border-radius: 12px 12px 2px 12px;
+    border: 1px solid rgba(46, 125, 79, 0.35);
+    border-radius: 11px 11px 2px 11px;
     padding: 6px;
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.1);
+    box-shadow: 0 2px 5px rgba(38, 23, 17, 0.08);
   }
 
   .photo-crop {
     width: 100%;
-    height: 228px;
-    border-radius: 8px;
+    height: 205px;
+    border-radius: 7px;
     overflow: hidden;
-    border: 1px solid rgba(31, 20, 16, 0.18);
+    border: 1px solid rgba(38, 23, 17, 0.18);
     background: #FFFFFF;
   }
 
@@ -244,7 +293,7 @@
     margin-top: 5px;
     font-size: 14px;
     font-weight: 700;
-    color: #164427;
+    color: #1B4D31;
     display: flex;
     justify-content: space-between;
     align-items: center;
@@ -254,10 +303,10 @@
   .bubble-owner {
     align-self: flex-start;
     background: #FFFFFF;
-    border: 1.5px solid rgba(31, 20, 16, 0.16);
-    border-radius: 12px 12px 12px 2px;
-    padding: 9px 14px;
-    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.1);
+    border: 1.5px solid var(--ink);
+    border-radius: 11px 11px 11px 2px;
+    padding: 8px 13px;
+    box-shadow: 3px 3px 0 var(--line);
     display: flex;
     align-items: center;
     gap: 10px;
@@ -266,17 +315,17 @@
   .owner-label {
     font-size: 15px;
     font-weight: 700;
-    color: var(--muted);
+    color: var(--body);
   }
 
   .reply-one {
     background: var(--ok);
     color: #FFFFFF;
-    font-size: 24px;
+    font-size: 22px;
     font-weight: 800;
-    width: 36px;
-    height: 36px;
-    border-radius: 8px;
+    width: 34px;
+    height: 34px;
+    border-radius: 7px;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -289,41 +338,46 @@
     color: var(--ok);
   }
 
-  /* PANEL 2: TESTED */
+  /* PANEL 2: STRESS-TESTED */
   .test-banner {
     background: var(--ok);
     color: #FFFFFF;
-    border-radius: 10px;
-    padding: 14px 16px;
-    margin-bottom: 14px;
-    border: 2px solid #164C2B;
-    box-shadow: 0 3px 8px rgba(30, 102, 58, 0.2);
+    border-radius: 9px;
+    padding: 13px 15px;
+    margin-bottom: 12px;
+    border: 2px solid var(--ink);
+  }
+
+  .test-top-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 6px;
   }
 
   .test-kicker {
     font-size: 15px;
     font-weight: 700;
     text-transform: uppercase;
-    letter-spacing: 0.8px;
-    color: #C9F0D6;
-    margin-bottom: 4px;
-  }
-
-  .test-main {
-    font-size: 24px;
-    font-weight: 800;
-    line-height: 1.15;
+    letter-spacing: 0.7px;
+    color: var(--ok-bg);
   }
 
   .test-time {
-    display: inline-block;
-    margin-top: 6px;
-    background: rgba(255, 255, 255, 0.18);
-    padding: 3px 10px;
-    border-radius: 6px;
-    font-size: 18px;
-    font-weight: 800;
+    background: rgba(255, 255, 255, 0.2);
+    border: 1px solid rgba(255, 255, 255, 0.35);
+    padding: 2px 9px;
+    border-radius: 5px;
+    font-size: 16px;
+    font-weight: 700;
     color: #FFFFFF;
+  }
+
+  .test-main {
+    font-size: 26px;
+    font-weight: 800;
+    line-height: 1.12;
   }
 
   .tick-list {
@@ -331,28 +385,29 @@
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    gap: 12px;
+    gap: 10px;
   }
 
   .tick-row {
     flex: 1;
-    background: #FFFFFF;
-    border: 2px solid rgba(184, 146, 90, 0.55);
-    border-radius: 10px;
-    padding: 12px 14px;
+    background: var(--bg);
+    border: 1.5px solid var(--line);
+    border-left: 4px solid var(--ok);
+    border-radius: 8px;
+    padding: 11px 14px;
     display: flex;
     align-items: center;
     gap: 12px;
   }
 
   .tick-icon {
-    width: 34px;
-    height: 34px;
+    width: 32px;
+    height: 32px;
     border-radius: 50%;
     background: var(--ok-bg);
     border: 2px solid var(--ok);
     color: var(--ok);
-    font-size: 20px;
+    font-size: 18px;
     font-weight: 900;
     display: flex;
     align-items: center;
@@ -361,53 +416,46 @@
   }
 
   .tick-text {
-    font-size: 22px;
+    font-size: 21px;
     font-weight: 700;
-    color: var(--dark);
+    color: var(--ink);
     line-height: 1.15;
   }
 
-  /* PANEL 3: BOOKED BY AN AGENT */
+  /* PANEL 3: BOOKED BY AN AI AGENT */
   .agent-stack {
     flex: 1;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    gap: 12px;
+    gap: 10px;
   }
 
   .mcp-card {
     flex: 1;
-    background: var(--dark);
-    color: var(--cream);
-    border-radius: 12px;
-    border: 2px solid var(--brass);
-    padding: 18px 18px;
+    background: linear-gradient(180deg, var(--fascia-top) 0%, var(--fascia-bot) 100%);
+    color: var(--fascia-sub);
+    border-radius: 10px;
+    border: 2px solid var(--ink);
+    padding: 16px 17px;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    gap: 12px;
-  }
-
-  .mcp-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
+    gap: 10px;
   }
 
   .mcp-label {
-    font-size: 20px;
-    font-weight: 800;
-    color: var(--brass-light);
+    font-size: 19px;
+    font-weight: 700;
+    color: var(--fascia-ink);
     letter-spacing: 0.2px;
   }
 
   .mcp-fn {
-    background: var(--red);
-    border: 1.5px solid var(--brass);
-    color: var(--cream);
-    font-family: Consolas, "Courier New", monospace;
+    background: var(--vermilion);
+    border: 1.5px solid var(--fascia-ink);
+    color: #FFFFFF;
+    font-family: "Geist Mono", Consolas, monospace;
     font-size: 19px;
     font-weight: 700;
     padding: 7px 12px;
@@ -416,24 +464,24 @@
   }
 
   .booking-details {
-    background: rgba(245, 235, 221, 0.1);
-    border-left: 4px solid var(--brass);
-    padding: 12px 14px;
-    border-radius: 0 8px 8px 0;
+    background: rgba(252, 239, 227, 0.09);
+    border-left: 4px solid var(--saffron);
+    padding: 11px 14px;
+    border-radius: 0 7px 7px 0;
   }
 
   .booking-item {
-    font-size: 25px;
-    font-weight: 800;
+    font-size: 23px;
+    font-weight: 700;
     color: #FFFFFF;
     line-height: 1.25;
   }
 
   .booking-slot {
-    font-size: 22px;
-    font-weight: 700;
-    color: var(--brass-light);
-    margin-top: 5px;
+    font-size: 21px;
+    font-weight: 600;
+    color: var(--fascia-ink);
+    margin-top: 4px;
   }
 
   .down-arrow-wrap {
@@ -443,14 +491,14 @@
   }
 
   .down-arrow {
-    width: 36px;
-    height: 36px;
+    width: 34px;
+    height: 34px;
     border-radius: 50%;
-    background: var(--red);
-    border: 2px solid var(--brass);
-    color: var(--cream);
-    font-size: 20px;
-    font-weight: 900;
+    background: var(--vermilion);
+    border: 2px solid var(--ink);
+    color: #FFFFFF;
+    font-size: 19px;
+    font-weight: 800;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -459,37 +507,37 @@
 
   .confirm-card {
     background: var(--ok-bg);
-    border: 2.5px solid var(--ok);
-    border-radius: 12px;
-    padding: 18px 18px;
+    border: 2px solid var(--ok);
+    border-radius: 10px;
+    padding: 15px 17px;
     display: flex;
     flex-direction: column;
-    gap: 10px;
+    gap: 8px;
   }
 
   .confirm-sub {
-    font-size: 21px;
+    font-size: 20px;
     font-weight: 700;
-    color: var(--dark);
+    color: var(--ink);
   }
 
   .confirm-main {
     display: flex;
     align-items: center;
-    gap: 12px;
-    font-size: 30px;
-    font-weight: 900;
+    gap: 11px;
+    font-size: 28px;
+    font-weight: 800;
     color: var(--ok);
     line-height: 1.1;
   }
 
   .confirm-badge {
-    width: 34px;
-    height: 34px;
+    width: 32px;
+    height: 32px;
     border-radius: 50%;
     background: var(--ok);
     color: #FFFFFF;
-    font-size: 20px;
+    font-size: 19px;
     font-weight: 900;
     display: flex;
     align-items: center;
@@ -497,10 +545,10 @@
     flex-shrink: 0;
   }
 
-  /* BOTTOM STRIP */
+  /* FOOTER STRIP */
   .bottom-strip {
-    background: var(--red-dark);
-    border-top: 3px solid var(--brass);
+    background: var(--fascia-bot);
+    border-top: 3px solid var(--vermilion);
     padding: 11px 36px;
     display: flex;
     align-items: center;
@@ -510,33 +558,40 @@
   }
 
   .sponsors {
-    font-size: 21px;
+    font-size: 20px;
     font-weight: 700;
-    color: var(--cream);
-    letter-spacing: 1px;
+    color: var(--fascia-sub);
+    letter-spacing: 0.8px;
   }
 
   .sep {
-    color: var(--brass-light);
+    color: var(--fascia-ink);
     margin: 0 14px;
   }
 </style>
 </head>
 <body>
   <div class="canvas">
-    <!-- TOP HEADER -->
-    <header class="top-bar">
-      <div class="wordmark">Signboard</div>
+    <!-- TOP PAINTED SIGNBOARD HEADER -->
+    <header class="top-board">
+      <span class="screw tl" aria-hidden="true"></span>
+      <span class="screw tr" aria-hidden="true"></span>
+      <span class="screw bl" aria-hidden="true"></span>
+      <span class="screw br" aria-hidden="true"></span>
+      <div class="brand-lockup">
+        <div class="wordmark">Signboard</div>
+        <div class="wordmark-rule" aria-hidden="true"></div>
+      </div>
       <div class="tagline">AI agents book, not ring.</div>
     </header>
 
     <!-- THREE-PANEL STORY -->
     <main class="story">
-      <!-- PANEL 1: PHONE WITH WHATSAPP -->
+      <!-- PANEL 1: OWNER SENDS 1 PHOTO -->
       <section class="panel">
         <div class="panel-head">
           <div class="step-num">1</div>
-          <div class="panel-title">Phone with WhatsApp</div>
+          <div class="panel-title">Owner sends 1 photo</div>
         </div>
         <div class="phone-shell">
           <div class="phone-screen">
@@ -568,16 +623,18 @@
         <div class="arrow-badge">&rarr;</div>
       </div>
 
-      <!-- PANEL 2: TESTED -->
+      <!-- PANEL 2: STRESS-TESTED -->
       <section class="panel">
         <div class="panel-head">
           <div class="step-num">2</div>
-          <div class="panel-title">Tested</div>
+          <div class="panel-title">Stress-tested</div>
         </div>
         <div class="test-banner">
-          <div class="test-kicker">Sandcovery</div>
+          <div class="test-top-row">
+            <span class="test-kicker">Sandcovery</span>
+            <span class="test-time">49.8 s</span>
+          </div>
           <div class="test-main">7/7 checks passed</div>
-          <div class="test-time">50.04 s</div>
         </div>
         <div class="tick-list">
           <div class="tick-row">
@@ -599,17 +656,15 @@
         <div class="arrow-badge">&rarr;</div>
       </div>
 
-      <!-- PANEL 3: BOOKED BY AN AGENT -->
+      <!-- PANEL 3: BOOKED BY AN AI AGENT -->
       <section class="panel">
         <div class="panel-head">
           <div class="step-num">3</div>
-          <div class="panel-title">Booked by an agent</div>
+          <div class="panel-title">Booked by an AI agent</div>
         </div>
         <div class="agent-stack">
           <div class="mcp-card">
-            <div class="mcp-head">
-              <span class="mcp-label">AI agent &rarr; MCP</span>
-            </div>
+            <div class="mcp-label">AI agent &rarr; MCP</div>
             <div class="mcp-fn">request_booking</div>
             <div class="booking-details">
               <div class="booking-item">Gents haircut &middot; ₹300</div>
@@ -632,7 +687,7 @@
       </section>
     </main>
 
-    <!-- BOTTOM STRIP -->
+    <!-- FOOTER STRIP -->
     <footer class="bottom-strip">
       <div class="sponsors">
         Wellknown<span class="sep">&middot;</span>Sandcovery<span class="sep">&middot;</span>BoxLite

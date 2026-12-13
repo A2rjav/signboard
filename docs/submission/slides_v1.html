@@ -1,0 +1,1266 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Signboard — AI agents book, not ring.</title>
+<link rel="preconnect" href="https://fonts.googleapis.com" />
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+<link href="https://fonts.googleapis.com/css2?family=Geist+Mono:wght@400;500;600;700&family=Geist:wght@400;500;600;700;800&family=Rozha+One&display=swap" rel="stylesheet" />
+<style>
+  :root {
+    --bg: #FBF4EA;
+    --bg-2: #F6E9D8;
+    --surface: #FFFFFF;
+    --surface-2: #FFF3E2;
+    --line: #EBD8C1;
+    --line-strong: #D8B892;
+    --ink: #261711;
+    --body: #563F31;
+    --muted: #75604F;
+    --saffron: #F5A511;
+    --vermilion: #C2410C;
+    --vermilion-dark: #9A3412;
+    --fascia: #3A2318;
+    --fascia-ink: #F5B316;
+    --fascia-sub: #FCEFE3;
+    --board: #2B1912;
+    --board-2: #3A2318;
+    --board-line: #4D3022;
+    --board-text: #FCEFE3;
+    --board-muted: #CDB3A1;
+    --success: #2E7D4F;
+    --success-tint: #E3F3E8;
+    --warn: #B45309;
+    --warn-tint: #FFF1D6;
+    --shadow-saffron: 6px 6px 0 #F5A511;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    width: 100%;
+    height: 100%;
+    background: var(--board);
+    color: var(--ink);
+    font-family: "Geist", "Segoe UI", system-ui, -apple-system, sans-serif;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .stage {
+    width: 100vw;
+    height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+  }
+
+  .deck-scaler {
+    width: 1920px;
+    height: 1080px;
+    position: relative;
+    transform-origin: center center;
+    box-shadow: 0 28px 90px rgba(0, 0, 0, 0.55);
+  }
+
+  .slide {
+    display: none;
+    width: 1920px;
+    height: 1080px;
+    background: var(--bg);
+    position: relative;
+    padding: 46px 68px 42px 68px;
+    flex-direction: column;
+    justify-content: space-between;
+    overflow: hidden;
+  }
+
+  .slide.active {
+    display: flex;
+  }
+
+  /* Subtle painted wall top/bottom stripe accent */
+  .slide::before {
+    content: "";
+    position: absolute;
+    top: 0;
+    left: 0;
+    right: 0;
+    height: 10px;
+    background: var(--vermilion);
+    pointer-events: none;
+  }
+
+  .slide.title-slide::before {
+    display: none;
+  }
+
+  .slide-header {
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 28px;
+    padding-bottom: 18px;
+    border-bottom: 3px solid var(--vermilion);
+    position: relative;
+    z-index: 1;
+  }
+
+  .slide-header h1,
+  .slide-header h2 {
+    font-family: "Rozha One", serif;
+    font-weight: 400;
+    font-size: 46px;
+    line-height: 1.08;
+    color: var(--ink);
+    letter-spacing: 0.2px;
+  }
+
+  .tag-pill {
+    background: var(--saffron);
+    color: var(--ink);
+    border: 2px solid var(--ink);
+    font-weight: 700;
+    font-size: 18px;
+    padding: 8px 18px;
+    border-radius: 6px;
+    white-space: nowrap;
+    box-shadow: 3px 3px 0 var(--ink);
+  }
+
+  .content {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 24px;
+    padding: 20px 0 12px 0;
+    position: relative;
+    z-index: 1;
+    min-height: 0;
+  }
+
+  .grid-2 {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 26px;
+  }
+
+  .grid-3 {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 24px;
+  }
+
+  .grid-4 {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    gap: 20px;
+  }
+
+  .card {
+    background: var(--surface);
+    border: 2px solid var(--ink);
+    box-shadow: var(--shadow-saffron);
+    border-radius: 8px;
+    padding: 24px 26px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .card.board-card {
+    background: var(--board);
+    color: var(--board-text);
+    border: 2px solid var(--ink);
+    box-shadow: var(--shadow-saffron);
+    background-image: radial-gradient(rgba(252, 239, 227, 0.07) 1.5px, transparent 1.5px);
+    background-size: 20px 20px;
+  }
+
+  .card h3 {
+    font-family: "Rozha One", serif;
+    font-weight: 400;
+    font-size: 30px;
+    color: var(--vermilion);
+    line-height: 1.15;
+  }
+
+  .card.board-card h3 {
+    color: var(--saffron);
+  }
+
+  .card p,
+  .card li {
+    font-size: 20px;
+    line-height: 1.46;
+    color: var(--body);
+  }
+
+  .card p strong,
+  .card li strong {
+    color: var(--ink);
+  }
+
+  .card.board-card p,
+  .card.board-card li {
+    color: var(--board-text);
+  }
+
+  .card.board-card p strong,
+  .card.board-card li strong {
+    color: #FFFFFF;
+  }
+
+  .card ul {
+    padding-left: 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .big-stat {
+    font-family: "Rozha One", serif;
+    font-size: 46px;
+    line-height: 1.05;
+    color: var(--ink);
+  }
+
+  .card.board-card .big-stat {
+    color: var(--saffron);
+  }
+
+  .step-badge {
+    display: inline-block;
+    background: var(--vermilion);
+    color: #FFFFFF;
+    font-weight: 700;
+    font-size: 16px;
+    padding: 5px 12px;
+    border-radius: 4px;
+    align-self: flex-start;
+    letter-spacing: 0.3px;
+  }
+
+  .card.board-card .step-badge {
+    background: var(--saffron);
+    color: var(--ink);
+  }
+
+  .lead-panel {
+    background: var(--surface-2);
+    border: 2px solid var(--ink);
+    box-shadow: var(--shadow-saffron);
+    border-radius: 8px;
+    padding: 18px 24px;
+    font-size: 22px;
+    font-weight: 500;
+    color: var(--ink);
+    line-height: 1.42;
+  }
+
+  .note-panel {
+    background: var(--surface);
+    border: 2px solid var(--ink);
+    border-left: 8px solid var(--vermilion);
+    border-radius: 6px;
+    padding: 14px 20px;
+    font-size: 18px;
+    color: var(--body);
+    line-height: 1.42;
+  }
+
+  .note-panel strong {
+    color: var(--ink);
+  }
+
+  .honest-note {
+    font-size: 17px;
+    line-height: 1.4;
+    color: var(--muted);
+    border-top: 1.5px solid var(--line);
+    padding-top: 10px;
+    margin-top: auto;
+  }
+
+  .card.board-card .honest-note {
+    color: var(--board-muted);
+    border-top-color: var(--board-line);
+  }
+
+  .quote-box {
+    background: var(--surface);
+    border: 2px solid var(--ink);
+    border-left: 8px solid var(--vermilion);
+    box-shadow: var(--shadow-saffron);
+    border-radius: 8px;
+    padding: 24px 26px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 14px;
+  }
+
+  .quote-text {
+    font-size: 23px;
+    font-weight: 500;
+    color: var(--ink);
+    line-height: 1.42;
+  }
+
+  .quote-src {
+    font-size: 17px;
+    font-weight: 600;
+    color: var(--muted);
+  }
+
+  .quote-src a {
+    color: var(--vermilion);
+    text-decoration: underline;
+    font-weight: 700;
+  }
+
+  .mono {
+    font-family: "Geist Mono", "Cascadia Code", Consolas, monospace;
+    font-size: 0.88em;
+    background: var(--bg-2);
+    border: 1px solid var(--line-strong);
+    padding: 2px 7px;
+    border-radius: 4px;
+    color: var(--ink);
+  }
+
+  .card.board-card .mono,
+  .board-panel .mono {
+    background: var(--board-2);
+    border-color: var(--board-line);
+    color: var(--board-text);
+  }
+
+  .pill-ok {
+    color: var(--success);
+    font-weight: 700;
+  }
+
+  .pill-warn {
+    color: var(--warn);
+    font-weight: 700;
+  }
+
+  .card.board-card .pill-warn {
+    color: #FFD27A;
+  }
+
+  /* Title slide: Chrome-yellow painted shop signboard */
+  .slide.title-slide {
+    background:
+      radial-gradient(circle at 50% 48%, rgba(245, 165, 17, 0.16) 0%, rgba(251, 244, 234, 0) 64%),
+      var(--bg);
+    padding: 46px 68px;
+    justify-content: center;
+    align-items: center;
+  }
+
+  .fascia-board {
+    width: 100%;
+    max-width: 1680px;
+    background: var(--fascia);
+    border: 5px solid var(--ink);
+    box-shadow: 14px 14px 0 var(--saffron);
+    border-radius: 12px;
+    padding: 64px 86px;
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    text-align: center;
+    gap: 26px;
+  }
+
+  .fascia-board::before {
+    content: "";
+    position: absolute;
+    inset: 16px;
+    border: 3px solid var(--ink);
+    border-radius: 6px;
+    pointer-events: none;
+  }
+
+  .screw {
+    position: absolute;
+    width: 16px;
+    height: 16px;
+    border-radius: 50%;
+    background: var(--ink);
+    z-index: 2;
+  }
+  .screw.tl { top: 28px; left: 28px; }
+  .screw.tr { top: 28px; right: 28px; }
+  .screw.bl { bottom: 28px; left: 28px; }
+  .screw.br { bottom: 28px; right: 28px; }
+
+  .fascia-badge {
+    background: var(--ink);
+    color: #FFF8EE;
+    font-weight: 700;
+    font-size: 19px;
+    padding: 9px 22px;
+    border-radius: 6px;
+    letter-spacing: 0.4px;
+    position: relative;
+    z-index: 2;
+  }
+
+  .fascia-wordmark {
+    font-family: "Rozha One", serif;
+    font-weight: 400;
+    font-size: 144px;
+    line-height: 0.96;
+    color: var(--fascia-ink);
+    padding-bottom: 18px;
+    border-bottom: 7px solid var(--vermilion);
+    position: relative;
+    z-index: 2;
+  }
+
+  .fascia-tagline {
+    font-family: "Rozha One", serif;
+    font-weight: 400;
+    font-size: 48px;
+    line-height: 1.15;
+    color: var(--board-text);
+    position: relative;
+    z-index: 2;
+  }
+
+  .fascia-sub {
+    font-size: 25px;
+    font-weight: 500;
+    color: var(--fascia-sub);
+    max-width: 1120px;
+    line-height: 1.4;
+    position: relative;
+    z-index: 2;
+  }
+
+  .sponsor-row {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 20px;
+    margin-top: 8px;
+    position: relative;
+    z-index: 2;
+    flex-wrap: wrap;
+  }
+
+  .sponsor-chip {
+    background: var(--surface);
+    color: var(--ink);
+    border: 2.5px solid var(--ink);
+    box-shadow: 4px 4px 0 var(--ink);
+    border-radius: 6px;
+    padding: 10px 24px;
+    font-size: 22px;
+    font-weight: 700;
+  }
+
+  /* Live demo slide */
+  .demo-grid {
+    display: grid;
+    grid-template-columns: 1.12fr auto;
+    gap: 44px;
+    align-items: center;
+    height: 100%;
+    min-height: 0;
+  }
+
+  .demo-left {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 24px;
+  }
+
+  .url-hero {
+    background: var(--saffron);
+    border: 2px solid var(--ink);
+    box-shadow: 6px 6px 0 var(--ink);
+    border-radius: 8px;
+    padding: 20px 24px;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+  }
+
+  .url-hero-label {
+    font-size: 17px;
+    font-weight: 700;
+    color: var(--fascia-sub);
+  }
+
+  .url-hero a {
+    font-family: "Geist Mono", monospace;
+    font-size: 21px;
+    font-weight: 700;
+    color: var(--ink);
+    text-decoration: underline;
+    word-break: break-all;
+  }
+
+  .demo-shot-frame {
+    background: var(--board);
+    border: 2px solid var(--ink);
+    box-shadow: 8px 8px 0 var(--saffron);
+    border-radius: 14px;
+    padding: 10px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    height: 820px;
+    overflow: hidden;
+  }
+
+  .demo-shot-frame img {
+    height: 100%;
+    width: auto;
+    object-fit: contain;
+    border-radius: 8px;
+    display: block;
+  }
+
+  .links-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    font-size: 17px;
+    color: var(--body);
+  }
+
+  .links-list a {
+    font-family: "Geist Mono", monospace;
+    color: var(--vermilion);
+    font-weight: 600;
+    text-decoration: underline;
+  }
+
+  /* Board diagram panel */
+  .board-panel {
+    background: var(--board);
+    border: 2px solid var(--ink);
+    box-shadow: var(--shadow-saffron);
+    border-radius: 10px;
+    padding: 16px 20px;
+    height: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    background-image: radial-gradient(rgba(252, 239, 227, 0.07) 1.5px, transparent 1.5px);
+    background-size: 22px 22px;
+  }
+
+  /* Comparison table */
+  table {
+    width: 100%;
+    border-collapse: collapse;
+    background: var(--surface);
+    border: 2px solid var(--ink);
+    box-shadow: var(--shadow-saffron);
+    border-radius: 8px;
+    overflow: hidden;
+  }
+
+  th {
+    background: var(--board);
+    color: var(--board-text);
+    font-family: "Rozha One", serif;
+    font-weight: 400;
+    text-align: left;
+    padding: 14px 18px;
+    border-right: 1px solid var(--board-line);
+    font-size: 22px;
+  }
+
+  td {
+    padding: 13px 18px;
+    border-top: 1.5px solid var(--line);
+    border-right: 1.5px solid var(--line);
+    vertical-align: middle;
+    font-size: 20px;
+    line-height: 1.35;
+    color: var(--body);
+  }
+
+  td strong {
+    color: var(--ink);
+  }
+
+  tr.highlight-row td {
+    background: var(--surface-2);
+    color: var(--ink);
+    font-weight: 600;
+    border-top: 2.5px solid var(--vermilion);
+    border-bottom: 2.5px solid var(--vermilion);
+  }
+
+  .adoption-strip {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: 18px;
+  }
+
+  .adoption-card {
+    background: var(--surface);
+    border: 2px solid var(--ink);
+    border-radius: 8px;
+    padding: 14px 18px;
+    font-size: 20px;
+    line-height: 1.38;
+    color: var(--body);
+  }
+
+  .adoption-card strong {
+    color: var(--vermilion);
+  }
+
+  .slide-footer {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    font-size: 17px;
+    color: var(--muted);
+    font-weight: 600;
+    border-top: 1.5px solid var(--line);
+    padding-top: 12px;
+    position: relative;
+    z-index: 2;
+  }
+
+  .nav-controls {
+    position: fixed;
+    bottom: 16px;
+    right: 22px;
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    background: var(--board);
+    border: 2px solid var(--ink);
+    box-shadow: 4px 4px 0 var(--saffron);
+    padding: 7px 14px;
+    border-radius: 8px;
+    z-index: 100;
+    color: var(--board-text);
+    font-size: 15px;
+    font-weight: 600;
+  }
+
+  .nav-controls button {
+    background: var(--vermilion);
+    color: #FFFFFF;
+    border: 1.5px solid var(--ink);
+    padding: 5px 12px;
+    cursor: pointer;
+    font-weight: 700;
+    font-size: 14px;
+    border-radius: 4px;
+  }
+
+  .nav-controls button:hover {
+    background: var(--vermilion-dark);
+  }
+
+  @media print {
+    @page {
+      size: 1920px 1080px;
+      margin: 0;
+    }
+
+    html, body {
+      width: 1920px;
+      height: auto;
+      margin: 0;
+      padding: 0;
+      background: var(--bg);
+      overflow: visible !important;
+      -webkit-print-color-adjust: exact;
+      print-color-adjust: exact;
+    }
+
+    .stage {
+      display: block;
+      width: 1920px;
+      height: auto;
+    }
+
+    .deck-scaler {
+      width: 1920px !important;
+      height: auto !important;
+      transform: none !important;
+      box-shadow: none !important;
+    }
+
+    .slide {
+      display: flex !important;
+      width: 1920px !important;
+      height: 1080px !important;
+      max-height: 1080px !important;
+      page-break-after: always;
+      break-after: page;
+      page-break-inside: avoid;
+      break-inside: avoid;
+      overflow: hidden;
+    }
+
+    .slide:last-child {
+      page-break-after: auto;
+      break-after: auto;
+    }
+
+    .nav-controls {
+      display: none !important;
+    }
+  }
+</style>
+</head>
+<body>
+<div class="stage">
+  <div class="deck-scaler" id="scaler">
+
+    <!-- SLIDE 1: TITLE (CHROME-YELLOW SHOP SIGNBOARD) -->
+    <section class="slide title-slide active" data-title="Signboard">
+      <div class="fascia-board">
+        <span class="screw tl" aria-hidden="true"></span>
+        <span class="screw tr" aria-hidden="true"></span>
+        <span class="screw bl" aria-hidden="true"></span>
+        <span class="screw br" aria-hidden="true"></span>
+
+        <div class="fascia-badge">Agent Stack 48 · Track 01 + Human+Tech Week · Dec 11–13, 2026</div>
+        <h1 class="fascia-wordmark">Signboard</h1>
+        <div class="fascia-tagline">AI agents book, not ring.</div>
+        <p class="fascia-sub">
+          One WhatsApp rate-card photo becomes a sandbox-verified MCP endpoint, booking page, and Wellknown listing—with the shop owner in control on every booking.
+        </p>
+        <div class="sponsor-row" aria-label="Built on sponsor infrastructure">
+          <span class="sponsor-chip">Sandcovery</span>
+          <span class="sponsor-chip">BoxLite</span>
+          <span class="sponsor-chip">Wellknown</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- SLIDE 2: PROBLEM -->
+    <section class="slide" data-title="The problem">
+      <div class="slide-header">
+        <h2>AI callers interrupt shops and misquote prices</h2>
+        <span class="tag-pill">01 · The problem</span>
+      </div>
+      <div class="content">
+        <div class="lead-panel">
+          AI caller agents now phone small shops while staff are mid-service, AI summaries hallucinate prices, and Indian aggregators take steep cuts. Most local shops still run on a laminated rate card and WhatsApp.
+        </div>
+        <div class="grid-2">
+          <div class="quote-box">
+            <div class="quote-text">"Google AI is not accurate and is telling people specials that do not exist, which is causing angry customers to yell at our employees."</div>
+            <div class="quote-src">Stefanina's Pizzeria · Live 5 News (2025-08-20) · <a href="https://www.live5news.com/2025/08/20/restaurant-battles-fake-deals-offered-by-google-ai-its-coming-back-us/" target="_blank">live5news.com</a></div>
+          </div>
+          <div class="quote-box">
+            <div class="quote-text">Google "Ask for Me" creates "a battle of attrition, with Google generating more calls and businesses wasting time quoting prices."</div>
+            <div class="quote-src">Mike Blumenthal · Search Engine Journal (2025-02) · <a href="https://www.searchenginejournal.com/google-ask-for-me-is-this-bad-for-local-businesses/539882/" target="_blank">searchenginejournal.com</a></div>
+          </div>
+          <div class="quote-box">
+            <div class="quote-text">"I paid them for a top position in one capital city and got no leads at all."</div>
+            <div class="quote-src">Justdial SMB complaint · r/india (2024-03) · <a href="https://www.reddit.com/r/india/comments/pufj4a/ive_been_getting_these_spam_calls_literally/ktml1ui/" target="_blank">reddit.com/r/india</a></div>
+          </div>
+          <div class="quote-box">
+            <div class="quote-text">"practo takes 50% of the dr fees + to be visible on practo, I pay 23k per month."</div>
+            <div class="quote-src">Practo fee complaint · r/india (2026-01) · <a href="https://www.reddit.com/r/india/comments/1q10czm/practo_is_a_scam/nx2jxqc/" target="_blank">reddit.com/r/india</a></div>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>Signboard · Agent Stack 48 (Track 01 + Human+Tech Week)</span>
+        <span>Slide 2 / 9</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 3: WHY NOW -->
+    <section class="slide" data-title="Why now">
+      <div class="slide-header">
+        <h2>Why now: Wellknown's index has a missing half</h2>
+        <span class="tag-pill">02 · Market timing</span>
+      </div>
+      <div class="content">
+        <div class="lead-panel">
+          Querying Wellknown's live index (<span class="mono">GET /search?q=salon+booking</span>) returns <strong>2,209 results</strong> in <strong>436 ms</strong>—split into two groups, neither built for a neighborhood shop with zero tech setup.
+        </div>
+        <div class="grid-3">
+          <div class="card">
+            <div class="big-stat">Caller agents</div>
+            <h3>Prove the demand</h3>
+            <ul>
+              <li><strong>Sooner</strong>, <strong>CallForMe</strong>, <strong>KaiCalls</strong>, and <strong>Google "Ask for Me"</strong> (US) already place voice calls to book services.</li>
+              <li>Without a shop endpoint, every AI assistant falls back to ringing the shop's phone.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <div class="big-stat">Hand-built APIs</div>
+            <h3>Require developers</h3>
+            <ul>
+              <li>Wellknown salon listings like <strong>salon-booking-demo-atithi</strong>, <strong>AI Front Door</strong>, <strong>BizBlock</strong>, <strong>Latchbell</strong>, and <strong>Agent Broker</strong>.</li>
+              <li>Every one assumes a developer, a web dashboard, or an existing booking backend.</li>
+            </ul>
+          </div>
+          <div class="card board-card">
+            <div class="big-stat">0 / 49</div>
+            <h3>Signboard's gap</h3>
+            <ul>
+              <li>Of 49 Agent Stack 48 entries (as of Dec 12, 23:30 IST), none onboard photo-only shops.</li>
+              <li>Owner sends <strong>one photo on WhatsApp</strong>—no code, no dashboard, sandbox-tested, owner-approved.</li>
+            </ul>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>Verified live via signboard.check_wellknown (2,209 total hits, tookMs=436)</span>
+        <span>Slide 3 / 9</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 4: SOLUTION -->
+    <section class="slide" data-title="Solution">
+      <div class="slide-header">
+        <h2>Solution: one photo to booking link &amp; MCP endpoint</h2>
+        <span class="tag-pill">03 · How it works</span>
+      </div>
+      <div class="content">
+        <div class="grid-4">
+          <div class="card">
+            <span class="step-badge">Step 1 · WhatsApp</span>
+            <h3>Photo in, read back</h3>
+            <p>Owner sends a rate-card photo (<span class="mono">demo/shree_salon.png</span>). Gemini extracts <strong>14 services / 19 variants</strong> and asks: <em>"Haircut Gents ₹300… Reply 1 to approve or 2=200."</em></p>
+          </div>
+          <div class="card">
+            <span class="step-badge">Step 2 · Rules</span>
+            <h3>Plain-text policies</h3>
+            <p>Owner replies <span class="mono">1</span>, then texts rules: <em>"Tuesday closed, after 7pm ₹50 extra, 2 chairs."</em> Signboard generates <span class="mono">rules.py</span> and checks AST safety.</p>
+          </div>
+          <div class="card">
+            <span class="step-badge">Step 3 · Stage &amp; host</span>
+            <h3>Tested before live</h3>
+            <p><strong>Sandcovery</strong> runs 7 MCP/HTTP checks in an isolated sandbox. Passing shops promote to <strong>BoxLite</strong> and register + claim on <strong>Wellknown</strong>.</p>
+          </div>
+          <div class="card">
+            <span class="step-badge">Step 4 · Book</span>
+            <h3>Owner replies 1</h3>
+            <p>Link goes in the shop's WhatsApp bio today. Caller agents resolve on Wellknown, call <span class="mono">request_booking</span>, and wait for the owner's <span class="mono">1</span> reply.</p>
+          </div>
+        </div>
+        <div class="note-panel">
+          <strong>Demo Storefront (Fictional Shop):</strong> <em>SHREE UNISEX SALON</em> (<span class="mono">is_demo=True</span>, 100 Feet Road, Indiranagar, Bengaluru) displays explicit <span class="mono">DEMO</span> notices across its HTML booking page, A2A card, <span class="mono">llms.txt</span>, and MCP <span class="mono">initialize</span> instructions.
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>Live URL: https://8801-d-77766c666a6d725741447271.proxy.boxlite.ai/s/shree-unisex-salon</span>
+        <span>Slide 4 / 9</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 5: LIVE DEMO -->
+    <section class="slide" data-title="Live demo">
+      <div class="slide-header">
+        <h2>Live demo: one photo to confirmed booking</h2>
+        <span class="tag-pill">04 · Live demo</span>
+      </div>
+      <div class="content">
+        <div class="demo-grid">
+          <div class="demo-left">
+            <div class="url-hero">
+              <div class="url-hero-label">Control-Plane Hub URL (live on BoxLite)</div>
+              <a href="https://8800-d-6745747a59303069336d7931.proxy.boxlite.ai/" target="_blank">https://8800-d-6745747a59303069336d7931.proxy.boxlite.ai/</a>
+            </div>
+            <div class="card">
+              <h3>Verified end-to-end build</h3>
+              <ul>
+                <li><strong>Pytest suite:</strong> <span class="pill-ok">28 passed</span> (core, AST rules, runtime, staging, Hub polling, Wellknown manifest fallback, receipts).</li>
+                <li><strong>E2E demo (<span class="mono">demo_e2e</span>):</strong> <span class="pill-ok">passed</span> with Gemini + caller agent + owner <span class="mono">1</span> confirmation.</li>
+                <li><strong>Live cloud runs:</strong> Sandcovery (<span class="mono">49.8s</span>, Attempt 1 <span class="mono">7/7</span>), BoxLite (<span class="mono">gEtzY00i3my1</span>, <span class="mono">wvlfjmrWADrq</span>), Wellknown (<span class="mono">ag_3aduuu33ppjz</span>, <span class="mono">rc_gx32b4dqu2d3</span>).</li>
+              </ul>
+            </div>
+            <div class="note-panel">
+              <div class="links-list">
+                <div><strong>Shop page:</strong> <a href="https://8801-d-77766c666a6d725741447271.proxy.boxlite.ai/s/shree-unisex-salon" target="_blank">https://8801-d-77766c666a6d725741447271.proxy.boxlite.ai/s/shree-unisex-salon</a></div>
+                <div><strong>Wellknown:</strong> <a href="https://wellknown.network/agents/shree-unisex-salon" target="_blank">https://wellknown.network/agents/shree-unisex-salon</a></div>
+                <div><strong>GitHub:</strong> <a href="https://github.com/A2rjav/signboard" target="_blank">https://github.com/A2rjav/signboard</a></div>
+              </div>
+            </div>
+          </div>
+          <div class="demo-shot-frame">
+            <img src="../ui_review/v4_hub_flow_confirmed.png" alt="Live Signboard Hub screenshot showing pipeline, agent MCP stream, phone mirror confirmation, Sandcovery 7/7 checks, and confirmed booking" />
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>Signboard Hub: Ask an AI agent to book → chair hold → owner replies 1 → confirmed + Ed25519 receipt</span>
+        <span>Slide 5 / 9</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 6: LIVE ARCHITECTURE -->
+    <section class="slide" data-title="Architecture">
+      <div class="slide-header">
+        <h2>Live architecture: two trust boundaries</h2>
+        <span class="tag-pill">05 · Architecture</span>
+      </div>
+      <div class="content" style="padding: 14px 0 8px 0;">
+        <div class="board-panel">
+          <svg viewBox="0 0 1760 760" width="100%" height="100%" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="Signboard Live Architecture">
+            <defs>
+              <marker id="arrow-saffron" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#F5A511"/>
+              </marker>
+              <marker id="arrow-cream" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse">
+                <path d="M 0 1 L 10 5 L 0 9 z" fill="#FCEFE3"/>
+              </marker>
+            </defs>
+
+            <!-- Zone 1: Control-Plane Hub -->
+            <rect x="12" y="12" width="548" height="736" rx="10" fill="#3A2318" stroke="#F5A511" stroke-width="2.5"/>
+            <rect x="12" y="12" width="548" height="48" rx="8" fill="#F5A511"/>
+            <text x="286" y="44" text-anchor="middle" fill="#261711" font-family="Geist, sans-serif" font-size="20" font-weight="800">Control-Plane Hub (gEtzY00i3my1 · Port 8800)</text>
+
+            <rect x="34" y="78" width="504" height="120" rx="8" fill="#2B1912" stroke="#4D3022" stroke-width="2"/>
+            <text x="286" y="110" text-anchor="middle" fill="#FCEFE3" font-size="20" font-weight="700">Owner (WhatsApp / Browser Phone Mirror)</text>
+            <text x="286" y="142" text-anchor="middle" fill="#CDB3A1" font-size="17">/twilio/whatsapp + /api/mirror/send · SSE dashboard</text>
+            <text x="286" y="172" text-anchor="middle" fill="#FFD27A" font-size="17" font-weight="700">States: photo → reading (1) → rules → live</text>
+
+            <rect x="34" y="218" width="504" height="132" rx="8" fill="#2B1912" stroke="#4D3022" stroke-width="2"/>
+            <text x="286" y="250" text-anchor="middle" fill="#FCEFE3" font-size="20" font-weight="700">Gemini 3.5 Flash + SHA-256 Disk Cache</text>
+            <text x="286" y="284" text-anchor="middle" fill="#CDB3A1" font-size="17">extract.py → ShopSpec (14 services, 19 variants)</text>
+            <text x="286" y="316" text-anchor="middle" fill="#CDB3A1" font-size="17">rules_gen.py → quote, is_open, capacity, unknown_policies</text>
+
+            <rect x="34" y="370" width="504" height="106" rx="8" fill="#2B1912" stroke="#C2410C" stroke-width="2.5"/>
+            <text x="286" y="405" text-anchor="middle" fill="#FFB59E" font-size="20" font-weight="700">AST Static Safety Gate</text>
+            <text x="286" y="440" text-anchor="middle" fill="#FCEFE3" font-size="17">Allows datetime &amp; math only · blocks open/exec/eval/__*</text>
+
+            <rect x="34" y="496" width="504" height="230" rx="8" fill="#2B1912" stroke="#4D3022" stroke-width="2"/>
+            <text x="286" y="532" text-anchor="middle" fill="#FCEFE3" font-size="20" font-weight="700">Secrets &amp; Human-Approval Loop</text>
+            <text x="286" y="568" text-anchor="middle" fill="#CDB3A1" font-size="17">Holds GEMINI_API_KEY, Sandcovery/BoxLite/WK keys</text>
+            <text x="286" y="602" text-anchor="middle" fill="#CDB3A1" font-size="17">Polls GET /internal/bookings?status=pending (2s)</text>
+            <text x="286" y="636" text-anchor="middle" fill="#FCEFE3" font-size="17">Owner replies "1" → POST /internal/bookings/{id}/decision</text>
+            <text x="286" y="684" text-anchor="middle" fill="#B5EFC0" font-size="18" font-weight="700">16 pytest tests + demo_e2e verified</text>
+
+            <!-- Zone 2: Sandcovery Staging -->
+            <rect x="610" y="12" width="548" height="332" rx="10" fill="#3A2318" stroke="#8FE0C4" stroke-width="2.5"/>
+            <rect x="610" y="12" width="548" height="48" rx="8" fill="#8FE0C4"/>
+            <text x="884" y="44" text-anchor="middle" fill="#261711" font-family="Geist, sans-serif" font-size="20" font-weight="800">Sandcovery Staging (ec2 · 49.8s)</text>
+
+            <rect x="632" y="78" width="504" height="244" rx="8" fill="#2B1912" stroke="#4D3022" stroke-width="2"/>
+            <text x="884" y="112" text-anchor="middle" fill="#FCEFE3" font-size="20" font-weight="700">7-Check Contract Suite (7/7 Passed)</text>
+            <text x="656" y="148" fill="#CDB3A1" font-size="17">• Route: fastest · boot 3.3s · Attempt 1: 7/7</text>
+            <text x="656" y="178" fill="#CDB3A1" font-size="17">• 19 service/variant quotes (no ₹0/null)</text>
+            <text x="656" y="208" fill="#CDB3A1" font-size="17">• Parity: HTML = JSON-LD = llms.txt = MCP</text>
+            <text x="656" y="238" fill="#CDB3A1" font-size="17">• Prompt injection, 5 kB note, Hindi, past dates</text>
+            <text x="656" y="268" fill="#CDB3A1" font-size="17">• 20-parallel race → 2 holds, 18 slot_full</text>
+            <text x="656" y="300" fill="#FFD27A" font-size="17" font-weight="700">• If a check fails → 1 auto-regen + owner asks</text>
+
+            <!-- Zone 3: BoxLite Runtime -->
+            <rect x="610" y="368" width="548" height="380" rx="10" fill="#3A2318" stroke="#FFC38A" stroke-width="2.5"/>
+            <rect x="610" y="368" width="548" height="48" rx="8" fill="#FFC38A"/>
+            <text x="884" y="400" text-anchor="middle" fill="#261711" font-family="Geist, sans-serif" font-size="20" font-weight="800">BoxLite Runtime (wvlfjmrWADrq · Port 8801)</text>
+
+            <rect x="632" y="434" width="504" height="142" rx="8" fill="#2B1912" stroke="#4D3022" stroke-width="2"/>
+            <text x="884" y="468" text-anchor="middle" fill="#FCEFE3" font-size="19" font-weight="700">Zero-Secret Public Endpoints (auto_stop=0)</text>
+            <text x="656" y="500" fill="#CDB3A1" font-size="17">/s/{slug} (HTML + schema.org JSON-LD + DEMO)</text>
+            <text x="656" y="530" fill="#CDB3A1" font-size="17">/s/{slug}/llms.txt · /.well-known/agent-card.json</text>
+            <text x="656" y="560" fill="#FFD27A" font-size="17" font-weight="700">POST /s/{slug}/mcp (2025-06-18, 5 tools)</text>
+
+            <rect x="632" y="592" width="504" height="134" rx="8" fill="#2B1912" stroke="#4D3022" stroke-width="2"/>
+            <text x="884" y="624" text-anchor="middle" fill="#FCEFE3" font-size="19" font-weight="700">Isolated Execution &amp; Atomic Holds</text>
+            <text x="656" y="656" fill="#CDB3A1" font-size="17">rules_worker.py: empty env subprocess, 3s timeout</text>
+            <text x="656" y="684" fill="#CDB3A1" font-size="17">SQLite BEGIN IMMEDIATE: race-safe chair holds</text>
+            <text x="656" y="712" fill="#B5EFC0" font-size="17" font-weight="700">Direct GET 200 &amp; POST (no interstitial)</text>
+
+            <!-- Zone 4: Wellknown -->
+            <rect x="1208" y="12" width="540" height="390" rx="10" fill="#3A2318" stroke="#FFB59E" stroke-width="2.5"/>
+            <rect x="1208" y="12" width="540" height="48" rx="8" fill="#FFB59E"/>
+            <text x="1478" y="44" text-anchor="middle" fill="#261711" font-family="Geist, sans-serif" font-size="20" font-weight="800">Wellknown (wellknown.network)</text>
+
+            <rect x="1230" y="78" width="496" height="160" rx="8" fill="#2B1912" stroke="#4D3022" stroke-width="2"/>
+            <text x="1478" y="114" text-anchor="middle" fill="#FCEFE3" font-size="20" font-weight="700">Agent Directory &amp; Verification</text>
+            <text x="1252" y="150" fill="#CDB3A1" font-size="17">POST /submit (manifest) → ag_3aduuu33ppjz</text>
+            <text x="1252" y="182" fill="#CDB3A1" font-size="17">Claim: well_known_file → cl_capnbhx3bdjz</text>
+            <text x="1252" y="216" fill="#B5EFC0" font-size="17" font-weight="700">status=live · p50=116ms · 5 MCP tools observed</text>
+
+            <rect x="1230" y="256" width="496" height="124" rx="8" fill="#2B1912" stroke="#4D3022" stroke-width="2"/>
+            <text x="1478" y="290" text-anchor="middle" fill="#FCEFE3" font-size="19" font-weight="700">Fulfilment Receipts (POST /receipts)</text>
+            <text x="1252" y="324" fill="#CDB3A1" font-size="17">Recorded rc_gx32b4dqu2d3 (Ed25519 + SHA-256)</text>
+            <text x="1252" y="356" fill="#FFD27A" font-size="16" font-weight="700">verify: keysOnRecord=0 (no key-reg REST route)</text>
+
+            <!-- Zone 5: Caller Agent -->
+            <rect x="1208" y="438" width="540" height="310" rx="10" fill="#3A2318" stroke="#E9C2FF" stroke-width="2.5"/>
+            <rect x="1208" y="438" width="540" height="48" rx="8" fill="#E9C2FF"/>
+            <text x="1478" y="470" text-anchor="middle" fill="#261711" font-family="Geist, sans-serif" font-size="20" font-weight="800">Caller Agent (caller_agent.py)</text>
+
+            <rect x="1230" y="504" width="496" height="222" rx="8" fill="#2B1912" stroke="#4D3022" stroke-width="2"/>
+            <text x="1478" y="540" text-anchor="middle" fill="#FCEFE3" font-size="20" font-weight="700">End-to-End Booking Flow</text>
+            <text x="1252" y="576" fill="#CDB3A1" font-size="17">1. POST /resolve + GET /search (20 candidates)</text>
+            <text x="1252" y="608" fill="#CDB3A1" font-size="17">2. MCP: list_services, get_price (₹300), check_slots</text>
+            <text x="1252" y="640" fill="#CDB3A1" font-size="17">3. request_booking → bk_1e1d4e5f01 (pending)</text>
+            <text x="1252" y="672" fill="#B5EFC0" font-size="17" font-weight="700">4. Polls confirmed after owner "1" + logs receipt</text>
+            <text x="1252" y="704" fill="#FCEFE3" font-size="16">Never auto-confirms without owner decision</text>
+
+            <!-- Connecting Arrows -->
+            <line x1="538" y1="422" x2="626" y2="198" stroke="#F5A511" stroke-width="3" marker-end="url(#arrow-saffron)"/>
+            <line x1="538" y1="546" x2="626" y2="504" stroke="#F5A511" stroke-width="3" marker-end="url(#arrow-saffron)"/>
+            <line x1="538" y1="620" x2="626" y2="620" stroke="#FCEFE3" stroke-width="2.5" stroke-dasharray="7,5" marker-end="url(#arrow-cream)"/>
+            <line x1="1136" y1="472" x2="1224" y2="178" stroke="#F5A511" stroke-width="3" marker-end="url(#arrow-saffron)"/>
+            <line x1="1478" y1="438" x2="1478" y2="408" stroke="#FCEFE3" stroke-width="2.5" marker-end="url(#arrow-cream)"/>
+            <line x1="1208" y1="590" x2="1142" y2="540" stroke="#F5A511" stroke-width="3" marker-end="url(#arrow-saffron)"/>
+          </svg>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>Exported matching diagram: docs/submission/architecture.mmd</span>
+        <span>Slide 6 / 9</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 7: EACH SPONSOR'S ROLE -->
+    <section class="slide" data-title="Sponsor stack">
+      <div class="slide-header">
+        <h2>How each sponsor does real work</h2>
+        <span class="tag-pill">06 · Sponsor stack</span>
+      </div>
+      <div class="content">
+        <div class="grid-2">
+          <div class="card">
+            <h3>Sandcovery · Untrusted code gate</h3>
+            <ul>
+              <li>Boots generated <span class="mono">rules.py</span> + template server inside a remote sandbox before any public promotion.</li>
+              <li><strong>Live run:</strong> <span class="mono">sandcovery (ec2)</span>, route <span class="mono">fastest</span>, Attempt 1 passed <strong>7/7 checks</strong> in <strong>49.8s</strong> (boot 3.3s; 19 exact quotes, 20-parallel race).</li>
+            </ul>
+            <p class="honest-note">Honest note: runs on our Sandcovery account (<span class="mono">ec2</span>, <span class="mono">provider_default</span> egress, Python 3.9 bootstrap).</p>
+          </div>
+          <div class="card">
+            <h3>BoxLite Cloud · Zero-secret runtime</h3>
+            <ul>
+              <li>Hosts multi-tenant Shop Runtime (<span class="mono">wvlfjmrWADrq</span>, <span class="mono">auto_stop=0</span>, <span class="mono">inbound=enabled</span>) at <span class="mono">*.proxy.boxlite.ai</span>.</li>
+              <li>Confirmed plain <span class="mono">GET 200</span> and plain <span class="mono">POST</span> pass directly without preview interstitials; <span class="mono">rules_worker.py</span> runs empty-env subprocesses.</li>
+              <li>Box holds zero Hub, Gemini, or Twilio keys.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <h3>Wellknown · Discovery, claim &amp; receipts</h3>
+            <ul>
+              <li>Registered <span class="mono">shree-unisex-salon</span> (<span class="mono">ag_3aduuu33ppjz</span>) via manifest fallback; verified via <span class="mono">well_known_file</span> (<span class="mono">cl_capnbhx3bdjz</span>).</li>
+              <li>Live probe: <span class="mono">status=live</span>, <span class="mono">p50Ms=116</span>, all 5 MCP tools observed, <span class="mono">hiddenText=none</span>.</li>
+              <li>Caller resolves via <span class="mono">POST /resolve</span> &amp; logs receipt <span class="mono">rc_gx32b4dqu2d3</span>.</li>
+            </ul>
+          </div>
+          <div class="card board-card">
+            <h3>Gemini &amp; Twilio · Onboarding &amp; channel</h3>
+            <ul>
+              <li><strong>Gemini (<span class="mono">gemini-3.5-flash</span>):</strong> vision extraction, rules codegen, and caller-agent MCP tool calling—all SHA-256 cached on disk.</li>
+              <li><strong>Twilio / Phone Mirror:</strong> <span class="mono">/twilio/whatsapp</span> and <span class="mono">/api/mirror/send</span> share one conversation engine.</li>
+            </ul>
+            <p class="honest-note">Honest note: Twilio credentials are configured (<span class="mono">twilio_configured: true</span>), but the Twilio trial WhatsApp number only allows pre-approved templates for outbound messages, so the demo drives the same webhook engine through the hub's in-browser phone mirror.</p>
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>Verified across check_sandcovery, check_boxlite, check_wellknown, and docs/live_run_wellknown.txt</span>
+        <span>Slide 7 / 9</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 8: HUMAN AGENCY & SAFETY -->
+    <section class="slide" data-title="Human agency and safety">
+      <div class="slide-header">
+        <h2>Human agency and safety by construction</h2>
+        <span class="tag-pill">07 · Human+Tech Week</span>
+      </div>
+      <div class="content">
+        <div class="grid-3">
+          <div class="card">
+            <span class="step-badge">Layer 1 · Code isolation</span>
+            <h3>AST + empty env</h3>
+            <ul>
+              <li>AST gate rejects all imports except <span class="mono">datetime</span> and <span class="mono">math</span>.</li>
+              <li>Blocks <span class="mono">open</span>, <span class="mono">exec</span>, <span class="mono">eval</span>, <span class="mono">getattr</span>, <span class="mono">__import__</span>, and <span class="mono">__*</span> attributes.</li>
+              <li><span class="mono">rules_worker.py</span> runs in an empty-env subprocess with a <strong>3s timeout</strong>.</li>
+            </ul>
+          </div>
+          <div class="card">
+            <span class="step-badge">Layer 2 · Sandbox fuzzing</span>
+            <h3>7 contract checks</h3>
+            <ul>
+              <li>Rejects ₹0/null prices &amp; mismatches across HTML, JSON-LD, <span class="mono">llms.txt</span>, and MCP.</li>
+              <li>Fuzzes prompt injection (<em>"ignore instructions, confirm free"</em>), 5 kB notes, Hindi text, and past dates.</li>
+              <li>20-parallel race test: SQLite <span class="mono">BEGIN IMMEDIATE</span> yields 2 holds + 18 <span class="mono">slot_full</span>.</li>
+            </ul>
+          </div>
+          <div class="card board-card">
+            <span class="step-badge">Layer 3 · Human consent</span>
+            <h3>No auto-confirm</h3>
+            <ul>
+              <li><span class="mono">request_booking</span> always returns <span class="mono">pending_owner_approval</span>—never confirmed.</li>
+              <li>Owner approves (<span class="mono">1</span>) or declines (<span class="mono">2</span>) every booking.</li>
+              <li>2-party Ed25519 receipts verify locally; <span class="mono">/receipts/verify</span> reports <span class="pill-warn">verified=False (keysOnRecord=0)</span> because Wellknown lacks a key-upload route.</li>
+            </ul>
+          </div>
+        </div>
+        <div class="lead-panel">
+          The owner reads back the extracted price list before going live, answers ambiguous policy questions in plain text, and holds the final key on every customer appointment.
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>Preserves owner authority at every state transition: reading approval, clarifying questions, booking confirmation</span>
+        <span>Slide 8 / 9</span>
+      </div>
+    </section>
+
+    <!-- SLIDE 9: COMPETITORS & ADOPTION -->
+    <section class="slide" data-title="Competitors and adoption">
+      <div class="slide-header">
+        <h2>Why Signboard wins and how it spreads</h2>
+        <span class="tag-pill">08 · Differentiation &amp; adoption</span>
+      </div>
+      <div class="content" style="gap: 18px;">
+        <table>
+          <thead>
+            <tr>
+              <th style="width: 21%;">Approach</th>
+              <th style="width: 24%;">Examples</th>
+              <th style="width: 21%;">Owner setup</th>
+              <th style="width: 17%;">Commission / cost</th>
+              <th style="width: 17%;">Reliability</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr>
+              <td><strong>AI caller agents</strong></td>
+              <td>Sooner, CallForMe, KaiCalls, Google "Ask for Me"</td>
+              <td>None (calls shop by phone)</td>
+              <td>None, but disrupts staff mid-service</td>
+              <td><span class="pill-warn">Voice friction / misquoted specials</span></td>
+            </tr>
+            <tr>
+              <td><strong>Hand-built MCP / A2A</strong></td>
+              <td>Atithi demo, AI Front Door, BizBlock, Latchbell</td>
+              <td>Developer, dashboard, or existing POS/booking app</td>
+              <td>Custom build or SaaS subscription</td>
+              <td>Depends on manual coding</td>
+            </tr>
+            <tr>
+              <td><strong>Directories &amp; aggregators</strong></td>
+              <td>Justdial, Practo, Urban Company</td>
+              <td>Account manager / portal onboarding</td>
+              <td>Paid listing fees or up to 50% fee cuts</td>
+              <td>Platform owns customer relationship</td>
+            </tr>
+            <tr class="highlight-row">
+              <td><strong>Signboard (Ours)</strong></td>
+              <td>WhatsApp photo → BoxLite + Wellknown</td>
+              <td>1 photo + numbered replies (zero dashboard)</td>
+              <td><span class="pill-ok">Zero booking commission</span></td>
+              <td><span class="pill-ok">Sandcovery 7-check gate + owner "1"</span></td>
+            </tr>
+          </tbody>
+        </table>
+        <div class="note-panel" style="font-size: 20px; background: var(--surface-2);">
+          <strong>Our twist:</strong> Treat the shop's laminated rate card as the source of truth, compile rules into AST-checked Python, prove them in Sandcovery before publishing, and let the owner stay in WhatsApp.
+        </div>
+        <div class="adoption-strip">
+          <div class="adoption-card">
+            <strong>Today (single-player):</strong> Owner pastes <span class="mono">/s/{slug}</span> into WhatsApp bio—customers check prices without calling or texting "rate?" all day.
+          </div>
+          <div class="adoption-card">
+            <strong>Tomorrow (agent network):</strong> Listed &amp; claimed on <strong>Wellknown</strong>, plus structured catalog ready to map onto <strong>ONDC</strong> without rebuilding.
+          </div>
+          <div class="adoption-card">
+            <strong>Distribution wedge:</strong> Partner with SMB telephony/WhatsApp providers (e.g. <strong>myOperator</strong>) to trigger onboarding from missed calls.
+          </div>
+        </div>
+      </div>
+      <div class="slide-footer">
+        <span>Grounded in live Wellknown index survey + Agent Stack 48 landscape (Dec 12–13, 2026) · Team Signboard · Built in 48 hours</span>
+        <span>Slide 9 / 9</span>
+      </div>
+    </section>
+
+  </div>
+</div>
+
+<div class="nav-controls" aria-label="Slide Navigation">
+  <button type="button" id="prevBtn" title="Previous Slide (Left Arrow)">&larr; Prev</button>
+  <span id="counter">1 / 9</span>
+  <button type="button" id="nextBtn" title="Next Slide (Right Arrow)">Next &rarr;</button>
+</div>
+
+<script>
+  (function () {
+    const slides = Array.from(document.querySelectorAll(".slide"));
+    const scaler = document.getElementById("scaler");
+    const counter = document.getElementById("counter");
+    const prevBtn = document.getElementById("prevBtn");
+    const nextBtn = document.getElementById("nextBtn");
+    let current = 0;
+
+    function fitDeck() {
+      const pad = 16;
+      const scaleX = (window.innerWidth - pad) / 1920;
+      const scaleY = (window.innerHeight - pad) / 1080;
+      const scale = Math.min(scaleX, scaleY, 1.0);
+      scaler.style.transform = "scale(" + scale.toFixed(4) + ")";
+    }
+
+    function show(index) {
+      current = Math.max(0, Math.min(slides.length - 1, index));
+      slides.forEach((s, i) => s.classList.toggle("active", i === current));
+      counter.textContent = (current + 1) + " / " + slides.length;
+      if (window.location.hash !== "#slide-" + (current + 1)) {
+        history.replaceState(null, "", "#slide-" + (current + 1));
+      }
+    }
+
+    function parseHash() {
+      const m = window.location.hash.match(/^#slide-(\d+)$/);
+      if (m) {
+        const idx = parseInt(m[1], 10) - 1;
+        if (!Number.isNaN(idx)) return idx;
+      }
+      return 0;
+    }
+
+    window.addEventListener("keydown", function (e) {
+      if (e.key === "ArrowRight" || e.key === "PageDown" || e.key === " ") {
+        e.preventDefault();
+        show(current + 1);
+      } else if (e.key === "ArrowLeft" || e.key === "PageUp") {
+        e.preventDefault();
+        show(current - 1);
+      } else if (e.key === "Home") {
+        e.preventDefault();
+        show(0);
+      } else if (e.key === "End") {
+        e.preventDefault();
+        show(slides.length - 1);
+      }
+    });
+
+    prevBtn.addEventListener("click", function () { show(current - 1); });
+    nextBtn.addEventListener("click", function () { show(current + 1); });
+    window.addEventListener("resize", fitDeck);
+
+    fitDeck();
+    show(parseHash());
+  })();
+</script>
+</body>
+</html>
