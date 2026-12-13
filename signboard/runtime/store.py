@@ -558,3 +558,19 @@ class RuntimeStore:
             ]
         finally:
             conn.close()
+
+    def reset_shop_bookings(self, slug: str) -> int:
+        """Delete all bookings and slot holds for a shop (used by demo reset)."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                cur = conn.execute("DELETE FROM bookings WHERE shop_slug = ?", (slug,))
+                conn.execute("DELETE FROM slot_holds WHERE shop_slug = ?", (slug,))
+                conn.execute("COMMIT")
+                return int(cur.rowcount or 0)
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+            finally:
+                conn.close()

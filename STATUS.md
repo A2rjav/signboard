@@ -1,67 +1,70 @@
-# Signboard M2 Status
+# Signboard M3 Status
+
+## Public Live URLs (BoxLite + Wellknown)
+- **Owner Hub Dashboard (`signboard-hub`)**: https://8800-d-524f6b6638776b5931334959.proxy.boxlite.ai
+  - Health & sponsor wiring (`GET /api/health`): https://8800-d-524f6b6638776b5931334959.proxy.boxlite.ai/api/health
+  - Twilio WhatsApp webhook (`POST`): `https://8800-d-524f6b6638776b5931334959.proxy.boxlite.ai/twilio/whatsapp`
+- **Multi-Tenant Shop Runtime (`signboard-runtime`)**: https://8801-d-77766c666a6d725741447271.proxy.boxlite.ai
+  - Demo Shop Booking Page: https://8801-d-77766c666a6d725741447271.proxy.boxlite.ai/s/shree-unisex-salon
+  - Shop MCP Endpoint: `https://8801-d-77766c666a6d725741447271.proxy.boxlite.ai/s/shree-unisex-salon/mcp`
+  - Shop A2A Agent Card: https://8801-d-77766c666a6d725741447271.proxy.boxlite.ai/s/shree-unisex-salon/.well-known/agent-card.json
+  - Shop `llms.txt`: https://8801-d-77766c666a6d725741447271.proxy.boxlite.ai/s/shree-unisex-salon/llms.txt
+- **Wellknown Listing**: https://wellknown.network/agents/shree-unisex-salon (`agent_id`: `ag_3aduuu33ppjz`, `claimVerified=true`, `status="live"`)
+
+## What a Judge Should Click
+1. Open the **Owner Hub Dashboard** (`https://8800-d-524f6b6638776b5931334959.proxy.boxlite.ai`).
+2. Check the **DEMO banner** and header **live proof badges**:
+   - **Sandcovery staging ✓ (`sandcovery (ec2)`, `99.43s`)** -> jumps to the persisted Sandcovery staging report card showing `provider`, `route`, `estimate`, `attempts`, `duration`, all 7 checks, and the three lists (**Failures**, **Owner questions**, **Demand gaps**).
+   - **Live on BoxLite ✓** -> opens the live customer booking page on `signboard-runtime`.
+   - **Listed on Wellknown ✓ claimed** -> opens `https://wellknown.network/agents/shree-unisex-salon`.
+3. In the **Try the End-to-End Loop Live** box:
+   - Click **Ask an AI agent to book** (or customize the request). Watch the dark streaming panel discover Wellknown candidates (highlighting `shree-unisex-salon [OURS]`), connect over MCP, call `list_services`, `get_price`, `check_slots`, and `request_booking`.
+   - Watch the booking alert arrive in **1. Phone Mirror (WhatsApp)** (pushed from `signboard-runtime` via `HUB_URL` with 2s polling fallback) and **3. Live Bookings**.
+   - Click **Reply 1 (Approve/Confirm)** in the Phone Mirror (or **Tap 1 · Confirm** in step 3). The caller stream immediately shows `booking_decided: confirmed` and a two-party Ed25519 receipt.
+   - Optionally click **Send demo price-list photo** (1-click) or upload your own price-list image to run the WhatsApp onboarding flow (`1` to approve reading -> rules like `Tuesday closed, 2 chairs` -> live).
+   - Rate limits on the AI caller button: 1 run at a time, max 20 runs per hour.
+   - **Reset demo** (top-right, protected by admin token) restores `shree-unisex-salon` and the seeded Sandcovery report cleanly.
 
 ## What Works
 - **M1 Local End-to-End Flow**:
-  - Demo rate card (`demo/shree_salon.png`), Gemini extraction + disk cache (`signboard/llm.py`, `signboard/extract.py`), AST-validated rules generation (`signboard/rules_gen.py`), isolated `rules_worker.py` subprocess (Python 3.9–3.12 compatible), multi-tenant runtime (`signboard/runtime/app.py`, port 8801), local staging suite (`signboard/staging/local.py` + `suite.py`), Owner Hub dashboard (`signboard/hub/app.py`, port 8800), and Gemini caller agent (`signboard/caller_agent.py`).
-- **M2 Pipeline Wiring (`signboard/hub/pipeline.py`, `signboard/hub/conversation.py`, `signboard/hub/app.py`, `signboard/state.py`)**:
-  - Env switches: `STAGING=local|sandcovery`, `DEPLOY=local|boxlite`, `WELLKNOWN_SUBMIT=0|1` (defaults keep local M1 behavior).
-  - Persistent non-env state in `data/state.json` (`signboard/state.py`, gitignored) for accountless trial keys, `RUNTIME_PUBLIC_URL`, Wellknown `wk_live_` owner key, and registered shop handles/IDs.
-  - Hub polling fallback: when `HUB_URL` is local and runtime is remote (`DEPLOY=boxlite`), Hub lifespan polls `GET /internal/bookings?status=pending` every 2s (token-protected) and emits deduplicated owner alerts.
-  - Dashboard timeline renders Sandcovery (provider, route, estimate, attempts, duration), BoxLite (box id, auto_stop, public URL), and Wellknown (agent id/handle, status, `claimVerified`).
-- **Caller Agent `--wellknown` & `--receipt` (`signboard/caller_agent.py`, `signboard/runtime/app.py`)**:
-  - `--wellknown`: queries `POST /resolve` and `GET /search`, prints discovered candidates, filters to our `data/state.json` handles/IDs, and connects to the shop's MCP URL.
-  - `--receipt`: implements Wellknown v1 two-party Ed25519 receipts (`PyNaCl`, SHA-256 canonical JSON hash) per `docs/vendor/wellknown/receipts.md`, with shop signing keys persisted on the runtime and exposed via token-protected `POST /internal/receipts/sign`.
+  - Demo rate card (`demo/shree_salon.png`), Gemini extraction + disk cache (`signboard/llm.py`, `signboard/extract.py`), AST-validated rules generation (`signboard/rules_gen.py`), isolated `rules_worker.py` subprocess, multi-tenant runtime (`signboard/runtime/app.py`, port 8801), local staging suite (`signboard/staging/local.py` + `suite.py`), Owner Hub dashboard (`signboard/hub/app.py`, port 8800), and Gemini caller agent (`signboard/caller_agent.py`).
+- **M2 Pipeline Wiring (`signboard/hub/pipeline.py`, `signboard/hub/conversation.py`, `signboard/state.py`)**:
+  - Env switches: `STAGING=local|sandcovery`, `DEPLOY=local|boxlite`, `WELLKNOWN_SUBMIT=0|1`.
+  - Persistent non-env state in `data/state.json` (gitignored) and per-shop persisted staging report in `data/shops/<slug>/staging_report.json` (`demo/seeded_*` committed for demo seeding/reset).
+- **M3 Public Hub + Demo Polish (`signboard/hub/app.py`, `signboard/deploy/boxlite.py`, `signboard/caller_agent.py`)**:
+  - Public `signboard-hub` box (`ROkf8wkY13IY`, `auto_stop=0`, inbound enabled) wired bidirectionally with `signboard-runtime` (`wvlfjmrWADrq`, `HUB_URL` set to `HUB_PUBLIC_URL`, 2s polling fallback kept active on `DEPLOY=boxlite`).
+  - `GET /api/health` exposes sponsor wiring (`staging_provider`, `runtime_url`, `hub_url`, `wellknown`, `boxlite`, `twilio_configured`, `gemini_configured`) with zero secrets.
+  - Proxy-tolerant Twilio signature validation on `POST /twilio/whatsapp` using `RequestValidator` against `HUB_PUBLIC_URL + path`.
+  - Judge-friendly warm shop-signboard dashboard (deep red / cream / brass, mobile-friendly, DEMO banner, 1-click demo photo, server-side SSE caller streaming with 1-concurrent / 20-per-hour rate limits, admin-token demo reset, full Sandcovery staging report card).
 
 ## Sponsor Verification Matrix (Live vs. Untested)
 
 ### 1. Sandcovery (`signboard/staging/sandcovery.py`, `signboard/check_sandcovery.py`)
-- **Verified live (accountless trial, no user key in `.env`):**
-  - `.\.venv\Scripts\python.exe -m signboard.check_sandcovery --accountless`: provisioned/reused accountless trial org (`POST /api/v1/accountless`, key stored in `data/state.json`, never printed), ran `route-preview` (`1.453s`), `estimates` (`1.0s`), `create_sandbox` (`ec2/2x4`, `6.938s`, `attempts=1`), `exec` `python3 -c "print(42)"` (`exit_code=0`, `1.984s`), port preview URL (`status=200`, `9.891s`), and `destroy_sandbox` (`1.734s`).
-  - Full live `STAGING=sandcovery` contract suite on demo shop (`SHREE UNISEX SALON`):
-    `provider="sandcovery (ec2)"`, `route.strategy="fastest"`, budget fallback to `sandcovery/1x2:cheapest` (`ttl_seconds=180`, `estimate=64600 micro_usd/hr`, `ttl_micro_usd=3230`), `duration_s=102.12`, `failures=[]`, **7/7 checks passed** (`mcp_handshake_and_tools`, `exact_service_quotes` 19 items, `surface_consistency`, `closed_and_outside_hours_refused`, `edge_cases_and_safety`, `parallel_slot_race` 2 holds / 18 `slot_full`, `never_auto_confirms`).
-- **Notes / Findings from live run:**
-  - `ec2` sandbox runs Python 3.9 without `pip` preinstalled and rejects custom OCI images and `egress.mode="allowlist"`; `sandcovery.py` falls back to `provider_default` egress, bootstraps `pip` (`ensurepip` / `get-pip.py`), installs `eval_type_backport`, and `rules_worker.py` prepends `from __future__ import annotations` on Python `<3.10`.
-- **Untested live:** Paid Sandcovery key (`SANDCOVERY_API_KEY`) on non-`ec2` providers (e.g. `daytona`, `baseten`, `e2b`) that support `egress.mode="allowlist"`.
+- **Verified live (accountless trial, M3 seeding run on `SHREE UNISEX SALON`):**
+  - `STAGING=sandcovery` live run completed in **`99.43s`** on `provider="sandcovery (ec2)"`, `route.strategy="fastest"` -> budget fallback `sandcovery/1x2:cheapest` (`180s` TTL), `estimate`: `64600` hourly micro-USD (`3230` TTL micro-USD), `attempts=1` (`sandbox_attempts=1`, `duration_ms=35393`), **7/7 checks passed**, `failures=[]`, `owner_questions=[]`, `demand_gaps=["bridal"]`.
+  - Persisted to `data/shops/shree-unisex-salon/staging_report.json` and `demo/seeded_staging_report.json`.
+- **Untested live:** Paid Sandcovery key (`SANDCOVERY_API_KEY`) on non-`ec2` providers (`daytona`, `baseten`, `e2b`) supporting `egress.mode="allowlist"`.
 
 ### 2. BoxLite Cloud (`signboard/deploy/boxlite.py`, `signboard/check_boxlite.py`)
-- **Verified live against `https://api.boxlite.ai`:**
-  - `.\.venv\Scripts\python.exe -m signboard.check_boxlite`: created public box (`network.inbound.mode="enabled"`, `auto_stop=0`), started `python3 -m http.server 8080 --bind 0.0.0.0` detached, opened tunnel via `POST /v1/boxes/{box_id}/network/tunnel?port=8080` -> `{"uri": "https://8080-...", "isPublic": true, "token": null}`, verified `set_auto_stop(box_id, 0)` (`already_set`), and removed the test box.
-  - **No interstitial / preview warning on `*.proxy.boxlite.ai`:**
-    - Plain `GET` (no `X-BoxLite-Skip-Preview-Warning` header): `200`, `Server: SimpleHTTP/0.6 Python/3.12.16`, body is our backend's content directly (`Directory listing for /`), not a preview notice/interstitial.
-    - Plain `POST` with `Content-Type: application/json` (no `X-BoxLite-Skip-Preview-Warning` header): `501` from `SimpleHTTP/0.6 Python/3.12.16` (`Unsupported method ('POST')` from inside the box), confirming JSON POST traffic passes directly to the box without interstitial interception.
-  - **Live `DEPLOY=boxlite` runtime deployment (`signboard-runtime`, kept running):**
-    - Box ID: `wvlfjmrWADrq` (`name="signboard-runtime"`, `status="running"`, `auto_stop=0`, `network.inbound.mode="enabled"`).
-    - Public URL: `https://8801-d-77766c666a6d725741447271.proxy.boxlite.ai` (persisted to `data/state.json` as `RUNTIME_PUBLIC_URL` and `boxlite.runtime_public_url`).
-    - Promoted demo shop `shree-unisex-salon` via `PUT /internal/shops/shree-unisex-salon`:
-      - Plain `GET https://8801-d-77766c666a6d725741447271.proxy.boxlite.ai/s/shree-unisex-salon` -> `200` (17,040 bytes, `SHREE UNISEX SALON` HTML + JSON-LD).
-      - Plain `GET .../s/shree-unisex-salon/.well-known/agent-card.json` -> `200`.
-      - Official `mcp` Python `streamable_http_client` + `ClientSession` against `https://8801-d-77766c666a6d725741447271.proxy.boxlite.ai/s/shree-unisex-salon/mcp`: `initialize` (`protocol_version="2025-06-18"`), `list_tools` (5 tools), `call_tool("list_services")` (14 services), `call_tool("get_price", {"service_id": "haircut-gents-ladies", "variant": "Gents"})` (`₹300`).
-- **Findings from live REST API:**
-  - `POST /api/box/{id}/public/{isPublic}` and `GET /api/box/{id}/ports/{port}/preview-url` return 404 on `api.boxlite.ai`; inbound is set at creation (`POST /v1/boxes` with `network.inbound.mode="enabled"`), and `POST /v1/boxes/{id}/network/tunnel?port={port}` (query param, not JSON body) opens the tunnel and returns `uri`.
-  - `POST /v1/boxes/{id}/exec` returns `{"execution_id": ...}` (not `"id"`), and `GET /v1/boxes/{id}/executions/{exec_id}` returns `status` and `exit_code` (not `stdout`); `boxlite.py` now polls `execution_id` and checks `exit_code == 0` for health probes and uploads.
-- **Verified in unit/integration tests:**
-  - `DEPLOY=boxlite` pipeline wiring (`ensure_hub_box` skip when local, `ensure_runtime_box` with `auto_stop=0`, `RUNTIME_PUBLIC_URL` persisted to `data/state.json`, `PUT /internal/shops/{slug}`, dashboard `boxlite` timeline event, Hub 2s `GET /internal/bookings?status=pending` polling fallback, and `execution_id` / `network/tunnel?port=` REST shapes).
+- **Verified live against `https://api.boxlite.ai` (both 2-box limit boxes running, `auto_stop=0`):**
+  - `signboard-runtime` (`wvlfjmrWADrq`): `https://8801-d-77766c666a6d725741447271.proxy.boxlite.ai` (`HUB_URL` wired to `HUB_PUBLIC_URL`).
+  - `signboard-hub` (`ROkf8wkY13IY`): `https://8800-d-524f6b6638776b5931334959.proxy.boxlite.ai` (`RUNTIME_PUBLIC_URL` wired to `RUNTIME_PUBLIC_URL`).
+- **BoxLite Placeholder Secrets (`GEMINI_API_KEY`) — Verified Live:**
+  - Configured `POST /v1/boxes` with `secrets=[{"name": "gemini", "value": <real>, "hosts": ["generativelanguage.googleapis.com"], "headers": {"x-goog-api-key": "{value}"}}]` and `env={"GEMINI_API_KEY": "<BOXLITE_SECRET:gemini>", "SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt", "REQUESTS_CA_BUNDLE": "/etc/ssl/certs/ca-certificates.crt"}`.
+  - `google-genai` SDK sends `x-goog-api-key` in request headers (not query param), and trusts BoxLite's outbound TLS proxy CA when `SSL_CERT_FILE` points to `/etc/ssl/certs/ca-certificates.crt`.
+  - Verified live inside `ROkf8wkY13IY` via `verify_box_gemini_secret` (`exit_code=0`, confirming `GEMINI_API_KEY` starts with `<BOXLITE_SECRET:`) AND via full live SSE `POST /api/demo/ask-caller` function-calling flow on the public Hub URL.
 
 ### 3. Wellknown (`signboard/wellknown.py`, `signboard/check_wellknown.py`, `signboard/hub/pipeline.py`)
-- **Verified live (read-only endpoints, no key required):**
-  - `.\.venv\Scripts\python.exe -m signboard.check_wellknown`: `GET /search` (`q="salon booking"`, `total=2209`, `tookMs=436`), `POST /resolve` (`recommendation=salon-booking-demo-atithi`, `status=live`, `confidence=observed`).
-- **Verified live (full registration, `well_known_file` claim, tool inspection, and receipt flow):**
-  - Demo shop marked with `ShopSpec.is_demo=True` across `agent-card.json` (description prefixed with `DEMO (fictional shop, built with Signboard for the Agent Stack 48 hackathon) – `), HTML booking page (`.demo-banner`), `llms.txt`, and MCP `initialize` `instructions`, then re-promoted to BoxLite box `wvlfjmrWADrq`.
-  - Registered `shree-unisex-salon` on `https://wellknown.network/api/v1`:
-    - `agent_id`: `ag_3aduuu33ppjz` · `handle`: `shree-unisex-salon` · URL: `https://wellknown.network/agents/shree-unisex-salon`
-    - Note from live API: `POST /submit` with subpath `cardUrl` (`.../s/shree-unisex-salon/.well-known/agent-card.json`) returns `422 invalid_card_url` ("cardUrl must point at a /.well-known/ Agent Card on the agent's own origin"); `pipeline.submit_to_wellknown` now falls back to `POST /submit` with an inline `manifest` (`build_shop_wellknown_manifest`) pointing directly to the shop's `/s/shree-unisex-salon/mcp` and A2A card endpoints.
-    - Claimed via `POST /claims` (`cl_capnbhx3bdjz`, `method="well_known_file"`) -> served `/.well-known/wellknown-verify.txt` on BoxLite origin root -> `POST /claims/{id}/verify` -> `claimVerified=True` (`verification.claimed=True`, verified `2026-12-13T06:32:42.346Z`) and minted `wk_live_` owner key saved to `data/state.json` (never printed).
-    - `GET /agents/ag_3aduuu33ppjz` & `/status`: `status="live"` (`statusReason="Responded 6s ago."`, `probes=2`, `successRate=1`, `p50Ms=116`).
-    - `GET /agents/ag_3aduuu33ppjz/tools`: Wellknown observed all 5 MCP tools (`list_services`, `get_price`, `check_slots`, `request_booking`, `get_booking_status`) on `signboard-shree-unisex-salon` (`protocolVersion="2025-06-18"`, `hiddenText.level="none"`).
-  - **Live end-to-end caller loop (`docs/live_run_wellknown.txt`):**
-    - Ran `python -m signboard.caller_agent "Men's haircut near Indiranagar tomorrow 6pm under ₹400" --wellknown --receipt` against local Hub (`DEPLOY=boxlite`, 2s polling of BoxLite runtime).
-    - Wellknown `POST /resolve` + `GET /search` returned `shree-unisex-salon (ag_3aduuu33ppjz)` (`[OURS]`, `status=live`); caller booked `bk_1e1d4e5f01` (`₹300`), Hub polled the pending booking and confirmed via `POST /api/mirror/send` (`text="1"`).
-    - Receipt result: two-party Ed25519 signed locally (`local_requester_sig_ok=True`, `local_provider_sig_ok=True`) with exact canonical SHA-256 hash match (`412556af3fd875996024ab96202766c9032aca38fce29346050bf6303d39de38`); `POST /receipts/verify` returned `signaturePresent=True, verified=False, keysOnRecord=0` (expected because `docs/vendor/wellknown/openapi.json` has no REST endpoint to attach Ed25519 public keys to agent records); `POST /receipts` created `rc_gx32b4dqu2d3`; provider receipt counts on `/agents/ag_3aduuu33ppjz/status`: `{'total': 2, 'completed': 2, 'failed': 0, 'disputed': 0, 'bothPartiesVerified': {'total': 0, 'completed': 0, 'failed': 0, 'disputed': 0}}`.
+- **Verified live:**
+  - `shree-unisex-salon` (`ag_3aduuu33ppjz`) listed, claimed (`claimVerified=True`), and `status="live"` on `https://wellknown.network/agents/shree-unisex-salon`.
+  - Verified live in M3 via `POST https://8800-d-524f6b6638776b5931334959.proxy.boxlite.ai/api/demo/ask-caller`: discovered 20 candidates from Wellknown, selected `shree-unisex-salon [OURS]`, booked `bk_082d63a3a9` (`₹300`), pushed to Hub, confirmed via `/api/mirror/send` (`1`), and generated two-party Ed25519 receipt (`6c1120fc8e5df348...`, `localVerified={'requester': True, 'provider': True}`), followed by `POST /api/demo/reset` (`runtime_synced=True`).
 
-### 4. Twilio WhatsApp
-- **Untested live:** `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` / `OWNER_WHATSAPP_TO` not configured (`whatsapp.send` operates in mirror-only mode).
+### 4. Twilio WhatsApp (`signboard/hub/app.py`, `signboard/hub/whatsapp.py`)
+- **Verified live (webhook signature validation & config wiring):**
+  - `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_WHATSAPP_FROM`, `OWNER_WHATSAPP_TO` configured in `signboard-hub` box env (never printed; `GET /api/health` reports `"twilio_configured": true`).
+  - Live `POST https://8800-d-524f6b6638776b5931334959.proxy.boxlite.ai/twilio/whatsapp`: invalid signature returns `403`, valid `RequestValidator` signature computed against `HUB_PUBLIC_URL + /twilio/whatsapp` returns `200`.
+- **Untested live:** External Twilio Sandbox inbound webhook delivery from a physical WhatsApp handset (requires pasting `<HUB_PUBLIC_URL>/twilio/whatsapp` into Twilio Console Sandbox settings).
 
 ## Test Results
-- `.\.venv\Scripts\python.exe -m pytest -q`: **16 passed** (verified after final edits; covers M1 core/runtime/staging/hub/caller, demo notices across all 4 surfaces, Hub restart-safe BoxLite polling approval, Wellknown 422 manifest fallback, `wellknown.tools`, and `--wellknown` + `--receipt`).
-- `.\.venv\Scripts\python.exe -m signboard.demo_e2e`: **passed** (verified after final edits; photo with `is_demo=True` -> reading -> `1` -> rules -> 7/7 local staging -> demo notice checks on card/page/`llms.txt`/MCP `initialize` -> Gemini caller booked -> owner confirmed).
-- `.\.venv\Scripts\python.exe -m signboard.check_boxlite`: **passed** (live BoxLite Cloud box create, detached `http.server 8080`, tunnel open, plain GET 200 & plain JSON POST backend verification, `auto_stop=0`, cleanup).
+- `.\.venv\Scripts\python.exe -m pytest -q`: **21 passed** (verified after final edits; includes all M1, M2, and M3 tests: staging report persistence, `/api/health` secret-free check, `/api/demo/reset` auth & sync, `/api/demo/send-photo`, `/api/demo/ask-caller` SSE & 1-concurrent/20-per-hour rate limits, proxy-tolerant Twilio signature validation, and BoxLite secrets config).
+- `.\.venv\Scripts\python.exe -m signboard.demo_e2e`: **passed** (verified after final edits).

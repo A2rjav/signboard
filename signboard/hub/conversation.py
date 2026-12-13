@@ -7,14 +7,14 @@ import os
 import re
 import threading
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Callable
-
 from urllib.parse import urlparse
 
 import httpx
 
 from signboard import extract, state
-from signboard.config import get_settings
+from signboard.config import PROJECT_ROOT, get_settings
 from signboard.hub import pipeline, whatsapp
 from signboard.hub.whatsapp import HubEventBus
 from signboard.models import ShopSpec, StagingReport
@@ -84,7 +84,9 @@ class ConversationEngine:
     def _rt_url(self) -> str:
         return (
             self._runtime_url
+            or os.environ.get("RUNTIME_PUBLIC_URL")
             or os.environ.get("RUNTIME_URL")
+            or (state.load_state().get("RUNTIME_PUBLIC_URL") or "")
             or get_settings().runtime_url
         ).rstrip("/")
 
@@ -133,10 +135,17 @@ class ConversationEngine:
         targets: list[str] = []
         with self._lock:
             for sess in self.sessions.values():
-                if sess.runtime_url and (force_poll or (hub_is_local and not _is_local_url(sess.runtime_url))):
+                if sess.runtime_url and (
+                    force_poll
+                    or deploy_boxlite
+                    or (hub_is_local and not _is_local_url(sess.runtime_url))
+                ):
                     if sess.runtime_url not in targets:
                         targets.append(sess.runtime_url)
-        if (deploy_boxlite and hub_is_local) or force_poll:
+        if deploy_boxlite or force_poll:
+            env_rt = (os.environ.get("RUNTIME_PUBLIC_URL") or "").strip().rstrip("/")
+            if env_rt and env_rt not in targets:
+                targets.append(env_rt)
             stored_url = (state.load_state().get("RUNTIME_PUBLIC_URL") or "").strip().rstrip("/")
             if stored_url and stored_url not in targets:
                 targets.append(stored_url)
@@ -413,7 +422,12 @@ class ConversationEngine:
                     replies.append(self._reply(owner_id, "No pending bookings right now."))
                     return {"state": sess.state, "replies": replies}
 
-                target_rt = (sess.runtime_url or self._rt_url()).rstrip("/")
+                stored_rt = (
+                    os.environ.get("RUNTIME_PUBLIC_URL")
+                    or state.load_state().get("RUNTIME_PUBLIC_URL")
+                    or ""
+                ).strip()
+                target_rt = (sess.runtime_url or stored_rt or self._rt_url()).rstrip("/")
                 replies.append(
                     self._decide_pending_booking(owner_id, clean_text, pending[0], target_rt)
                 )
@@ -461,3 +475,173 @@ class ConversationEngine:
             return {"state": sess.state, "replies": replies}
 
         return {"state": sess.state, "replies": replies}
+
+    def _load_seeded_demo_bundle(self) -> tuple[ShopSpec, str, StagingReport | None]:
+        """Load the seeded demo ShopSpec, rules source, and StagingReport."""
+        demo_dir = PROJECT_ROOT / "demo"
+        spec_path = demo_dir / "seeded_spec.json"
+        if spec_path.is_file():
+            spec = ShopSpec.model_validate_json(spec_path.read_text(encoding="utf-8"))
+        else:
+            png_path = demo_dir / "shree_salon.png"
+            spec = extract.extract_shop_spec(png_path, is_demo=True).model_copy(
+                update={
+                    "chairs": 2,
+                    "owner_rules_text": "Tuesday closed, after 7pm ₹50 extra, 2 chairs",
+                }
+            )
+        if not spec.is_demo:
+            spec = spec.model_copy(update={"is_demo": True})
+
+        rules_path = demo_dir / "seeded_rules.py"
+        if rules_path.is_file():
+            rules_source = rules_path.read_text(encoding="utf-8")
+        else:
+            rules_files = sorted(get_settings().shop_dir(spec.slug).glob("rules_v*.py"))
+            rules_source = rules_files[-1].read_text(encoding="utf-8") if rules_files else ""
+
+        report = state.load_staging_report(spec.slug)
+        if report is None:
+            rep_seed = demo_dir / "seeded_staging_report.json"
+            if rep_seed.is_file():
+                report = StagingReport.model_validate_json(rep_seed.read_text(encoding="utf-8"))
+                state.save_staging_report(spec.slug, report)
+        return spec, rules_source, report
+
+    def seed_demo_shop(self, *, clear_existing: bool = False) -> dict[str, Any]:
+        """Populate the hub bus and demo-owner session with the seeded demo shop and Sandcovery report."""
+        spec, rules_source, report = self._load_seeded_demo_bundle()
+        st_data = state.load_state()
+        rt_url = (
+            os.environ.get("RUNTIME_PUBLIC_URL")
+            or st_data.get("RUNTIME_PUBLIC_URL")
+            or self._rt_url()
+        ).strip().rstrip("/")
+        live_url = f"{rt_url}/s/{spec.slug}"
+        mcp_url = f"{rt_url}/s/{spec.slug}/mcp"
+
+        with self._lock:
+            if clear_existing:
+                self.sessions.clear()
+                self._notified_booking_ids.clear()
+                with self.bus._lock:
+                    self.bus.mirror_log.clear()
+                    self.bus.bookings.clear()
+                    self.bus.caller_log.clear()
+                    self.bus.pipeline["stages"].clear()
+                    self.bus.pipeline["live_url"] = None
+                    self.bus.pipeline["stage"] = "idle"
+
+            sess = self.get_session("demo-owner")
+            sess.state = "live"
+            sess.spec = spec
+            sess.owner_rules_text = spec.owner_rules_text
+            sess.rules_source = rules_source
+            sess.last_report = report
+            sess.live_url = live_url
+            sess.runtime_url = rt_url
+
+        self.bus.update_pipeline(
+            "extract",
+            {
+                "status": "done",
+                "shop_name": spec.name,
+                "slug": spec.slug,
+                "service_count": len(spec.services),
+            },
+        )
+        self.bus.update_pipeline(
+            "owner_check",
+            {"status": "approved", "spec_version": spec.spec_version},
+        )
+        self.bus.update_pipeline(
+            "rules_generated",
+            {"status": "done", "attempt": 1, "spec_version": spec.spec_version},
+        )
+        if report is not None:
+            self.bus.update_pipeline("staging", report.model_dump())
+
+        box_info = st_data.get("boxlite") or {}
+        if box_info.get("runtime_box_id") or not _is_local_url(rt_url):
+            self.bus.update_pipeline(
+                "boxlite",
+                {
+                    "status": "done",
+                    "box_id": box_info.get("runtime_box_id") or "signboard-runtime",
+                    "name": "signboard-runtime",
+                    "public_url": rt_url,
+                    "auto_stop": box_info.get("auto_stop", 0),
+                },
+            )
+
+        self.bus.update_pipeline(
+            "promoted",
+            {
+                "ok": True,
+                "slug": spec.slug,
+                "live_url": live_url,
+                "mcp_url": mcp_url,
+                "runtime_url": rt_url,
+            },
+        )
+
+        wk_shop = ((st_data.get("wellknown") or {}).get("shops") or {}).get(spec.slug)
+        if isinstance(wk_shop, dict) and wk_shop.get("agent_id"):
+            self.bus.update_pipeline(
+                "wellknown",
+                {
+                    "ok": True,
+                    "agent_id": wk_shop.get("agent_id"),
+                    "handle": wk_shop.get("handle") or spec.slug,
+                    "status": wk_shop.get("status") or "live",
+                    "claimVerified": bool(wk_shop.get("claimVerified", True)),
+                    "card_url": wk_shop.get("card_url"),
+                },
+            )
+
+        if not self.bus.snapshot()["mirror_log"]:
+            self.bus.append_mirror(
+                "out",
+                "demo-owner",
+                (
+                    f"Demo shop {spec.name} is live ✅\n"
+                    f"Booking link: {live_url}\n"
+                    "Try clicking 'Ask an AI agent to book' above, or send a price-list photo here."
+                ),
+            )
+        return {"ok": True, "slug": spec.slug, "live_url": live_url}
+
+    def reset_demo_shop(self, *, sync_runtime: bool = True) -> dict[str, Any]:
+        """Restore the seeded demo shop state on the Hub and optionally reset bookings on Runtime."""
+        res = self.seed_demo_shop(clear_existing=True)
+        spec, rules_source, _ = self._load_seeded_demo_bundle()
+        rt_url = (
+            os.environ.get("RUNTIME_PUBLIC_URL")
+            or state.load_state().get("RUNTIME_PUBLIC_URL")
+            or self._rt_url()
+        ).strip().rstrip("/")
+        runtime_synced = False
+        if sync_runtime and rt_url and rules_source:
+            headers = {
+                "X-Runtime-Token": self._rt_token(),
+                "X-BoxLite-Skip-Preview-Warning": "true",
+            }
+            try:
+                httpx.put(
+                    f"{rt_url}/internal/shops/{spec.slug}",
+                    json={"spec": spec.model_dump(), "rules_source": rules_source},
+                    headers=headers,
+                    timeout=10.0,
+                    follow_redirects=True,
+                ).raise_for_status()
+                httpx.post(
+                    f"{rt_url}/internal/shops/{spec.slug}/reset-bookings",
+                    headers=headers,
+                    timeout=10.0,
+                    follow_redirects=True,
+                ).raise_for_status()
+                runtime_synced = True
+            except Exception as exc:
+                logger.warning("Runtime reset during demo reset failed (%s): %s", rt_url, exc)
+        self.bus.emit("demo_reset", {"slug": spec.slug, "runtime_synced": runtime_synced})
+        return {**res, "runtime_synced": runtime_synced}

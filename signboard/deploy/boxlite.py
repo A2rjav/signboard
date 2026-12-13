@@ -121,6 +121,8 @@ def ensure_box(
     *,
     image: str = DEFAULT_IMAGE,
     auto_stop_minutes: int = 0,
+    env: dict[str, str] | None = None,
+    secrets: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     """Return an existing box by name, or create one with inbound enabled and auto_stop configured."""
     api_key = _require_api_key()
@@ -128,11 +130,10 @@ def ensure_box(
         if box.get("name") == name or box.get("id") == name or box.get("box_id") == name:
             return box
 
-    # Doc: docs/vendor/boxlite/llms-full.txt (cloud/box-lifecycle, cloud/network-policy, cloud/rest-api):
+    # Doc: docs/vendor/boxlite/llms-full.txt (cloud/box-lifecycle, cloud/network-policy, cloud/rest-api, cloud/secrets):
     #   POST https://api.boxlite.ai/v1/boxes
     #   auto_stop=0 disables the 900s Cloud idle-stop default; auto_delete=0 keeps disk;
     #   network.inbound.mode="enabled" opens inbound access (required for tunnels/preview URLs).
-    # Assumption: POST /v1/boxes accepts `name` alongside BoxOptions fields (SDK passes name on rt.create).
     body: dict[str, Any] = {
         "name": name,
         "image": image,
@@ -141,6 +142,10 @@ def ensure_box(
         "auto_resume": True,
         "network": {"inbound": {"mode": "enabled"}},
     }
+    if env:
+        body["env"] = dict(env)
+    if secrets:
+        body["secrets"] = list(secrets)
     created = _request("POST", "/v1/boxes", api_key=api_key, json_body=body, timeout=90.0)
     if not isinstance(created, dict):
         raise BoxliteError(f"Unexpected create box response: {created}")
@@ -344,9 +349,107 @@ def _runtime_requirements_text() -> str:
     ) + "\n"
 
 
-def ensure_hub_box(*, create: bool | None = None) -> dict[str, Any]:
-    """Ensure the optional signboard-hub box (auto_stop=0), or skip when running locally."""
-    from signboard.state import update_state
+def _hub_requirements_text() -> str:
+    return "\n".join(
+        [
+            "fastapi>=0.115.0",
+            "uvicorn>=0.32.0",
+            "httpx>=0.27.0",
+            "pydantic>=2.9.0",
+            "python-dotenv>=1.0.1",
+            "python-multipart>=0.0.12",
+            "pynacl>=1.5.0",
+            "google-genai>=1.0.0",
+            "pillow>=11.0.0",
+            "twilio>=9.3.0",
+            "jinja2>=3.1.4",
+            "jsonschema>=4.23.0",
+            "mcp>=1.2.0",
+        ]
+    ) + "\n"
+
+
+def _build_hub_stage_dir(
+    stage: Path,
+    hub_url: str,
+    runtime_url: str,
+    hub_box_id: str | None = None,
+) -> None:
+    """Populate a staging directory with signboard code, demo seeds, and sanitized state.json."""
+    from signboard.state import load_state
+
+    shutil.copytree(
+        PROJECT_ROOT / "signboard",
+        stage / "signboard",
+        ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "*.pyo", ".pytest_cache"),
+    )
+    demo_src = PROJECT_ROOT / "demo"
+    if demo_src.is_dir():
+        shutil.copytree(
+            demo_src,
+            stage / "demo",
+            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"),
+        )
+    (stage / "requirements.txt").write_text(_hub_requirements_text(), encoding="utf-8")
+
+    # Copy persisted shop rules & staging report for demo shop
+    demo_shop_src = PROJECT_ROOT / "data" / "shops" / "shree-unisex-salon"
+    if demo_shop_src.is_dir():
+        shutil.copytree(demo_shop_src, stage / "data" / "shops" / "shree-unisex-salon")
+
+    # Copy sanitized state.json (omit sandcovery trial key since hub runs STAGING=local by default)
+    cur_state = load_state()
+    hub_state: dict[str, Any] = {
+        "RUNTIME_PUBLIC_URL": runtime_url,
+        "HUB_PUBLIC_URL": hub_url,
+        "boxlite": dict(cur_state.get("boxlite") or {}),
+        "wellknown": dict(cur_state.get("wellknown") or {}),
+    }
+    hub_state["boxlite"]["hub_public_url"] = hub_url
+    if hub_box_id:
+        hub_state["boxlite"]["hub_box_id"] = hub_box_id
+    (stage / "data").mkdir(parents=True, exist_ok=True)
+    import json
+
+    (stage / "data" / "state.json").write_text(
+        json.dumps(hub_state, indent=2, ensure_ascii=False),
+        encoding="utf-8",
+    )
+
+
+def verify_box_gemini_secret(box_id: str, model: str = "gemini-3.5-flash-lite") -> tuple[bool, str]:
+    """Run one live Gemini call inside box_id without printing keys; return (ok, detail)."""
+    script = (
+        "import os, traceback\n"
+        "from google import genai\n"
+        "k = os.environ.get('GEMINI_API_KEY', '')\n"
+        "is_placeholder = k.startswith('<BOXLITE_SECRET:')\n"
+        "try:\n"
+        "    c = genai.Client(api_key=k)\n"
+        f"    r = c.models.generate_content(model={model!r}, contents='Reply with exactly OK')\n"
+        "    txt = (r.text or '').strip()\n"
+        "    print('VERIFY_OK', 'placeholder=' + str(is_placeholder), 'reply=' + txt[:30])\n"
+        "except Exception as e:\n"
+        "    print('VERIFY_ERR', type(e).__name__, str(e)[:240])\n"
+        "    raise SystemExit(1)\n"
+    )
+    res = exec(box_id, ["python3", "-c", script], timeout_s=45.0)
+    ok = res.get("exit_code") == 0
+    detail = f"exit_code={res.get('exit_code')} state={res.get('state') or res.get('status')}"
+    return ok, detail
+
+
+def ensure_hub_box(
+    *,
+    create: bool | None = None,
+    port: int = 8800,
+    runtime_token: str | None = None,
+    runtime_url: str | None = None,
+    force_update: bool | None = None,
+    use_placeholder_secret: bool = True,
+) -> dict[str, Any]:
+    """Ensure the `signboard-hub` box (auto_stop=0), deploy hub app + secrets, and store HUB_PUBLIC_URL."""
+    from signboard.state import load_state, update_state
 
     should_create = (
         create if create is not None else os.environ.get("DEPLOY_HUB_BOX", "0").strip() == "1"
@@ -359,14 +462,151 @@ def ensure_hub_box(*, create: bool | None = None) -> dict[str, Any]:
             "reason": "Hub running locally (set DEPLOY_HUB_BOX=1 to provision signboard-hub box)",
         }
 
-    info = ensure_box("signboard-hub", image=DEFAULT_IMAGE, auto_stop_minutes=0)
+    settings = get_settings()
+    token = runtime_token or os.environ.get("RUNTIME_TOKEN") or settings.runtime_token
+    admin_token = os.environ.get("ADMIN_TOKEN") or token
+    rt_url = (
+        runtime_url
+        or os.environ.get("RUNTIME_PUBLIC_URL")
+        or load_state().get("RUNTIME_PUBLIC_URL")
+        or settings.runtime_url
+    ).strip().rstrip("/")
+    should_update = (
+        force_update
+        if force_update is not None
+        else os.environ.get("BOXLITE_UPDATE_CODE", "0").strip() == "1"
+    )
+
+    real_gemini_key = (os.environ.get("GEMINI_API_KEY") or settings.gemini_api_key).strip()
+    box_env: dict[str, str] = {
+        "PYTHONPATH": "/app",
+        "SIGNBOARD_DATA_DIR": "/app/data",
+        "SIGNBOARD_SEED_DEMO": "1",
+        "DEPLOY": "boxlite",
+        "STAGING": os.environ.get("HUB_STAGING", "local"),
+        "RUNTIME_TOKEN": token,
+        "ADMIN_TOKEN": admin_token,
+        "RUNTIME_PUBLIC_URL": rt_url,
+        "RUNTIME_URL": rt_url,
+        "PUBLIC_BASE_URL": rt_url,
+        "GEMINI_MODEL": settings.gemini_model,
+        "GEMINI_MODEL_FAST": settings.gemini_model_fast,
+        "SSL_CERT_FILE": "/etc/ssl/certs/ca-certificates.crt",
+        "REQUESTS_CA_BUNDLE": "/etc/ssl/certs/ca-certificates.crt",
+    }
+    for k in ("TWILIO_ACCOUNT_SID", "TWILIO_AUTH_TOKEN", "TWILIO_WHATSAPP_FROM", "OWNER_WHATSAPP_TO"):
+        val = os.environ.get(k, "").strip()
+        if val:
+            box_env[k] = val
+
+    secrets_cfg: list[dict[str, Any]] | None = None
+    secret_mode = "plain_env"
+    if real_gemini_key:
+        if use_placeholder_secret:
+            box_env["GEMINI_API_KEY"] = "<BOXLITE_SECRET:gemini>"
+            secrets_cfg = [
+                {
+                    "name": "gemini",
+                    "value": real_gemini_key,
+                    "hosts": ["generativelanguage.googleapis.com"],
+                    "headers": {"x-goog-api-key": "{value}"},
+                }
+            ]
+            secret_mode = "boxlite_placeholder"
+        else:
+            box_env["GEMINI_API_KEY"] = real_gemini_key
+
+    info = ensure_box(
+        "signboard-hub",
+        image=DEFAULT_IMAGE,
+        auto_stop_minutes=0,
+        env=box_env,
+        secrets=secrets_cfg,
+    )
     box_id = _box_id_from(info)
-    update_state({"boxlite": {"hub_box_id": box_id}})
+
+    probe = exec(
+        box_id,
+        f"python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:{int(port)}/health', timeout=2)\"",
+        timeout_s=30.0,
+    )
+    is_up = probe.get("exit_code") == 0
+    url = public_url(box_id, port).rstrip("/")
+
+    if not is_up or should_update:
+        with tempfile.TemporaryDirectory(prefix="signboard_hub_box_") as tmpdir:
+            stage = Path(tmpdir)
+            _build_hub_stage_dir(stage, hub_url=url, runtime_url=rt_url, hub_box_id=box_id)
+            upload_dir(box_id, stage, "/app")
+
+        pip_res = exec(
+            box_id,
+            "python3 -m pip install -q -r /app/requirements.txt",
+            timeout_s=360.0,
+        )
+        if pip_res.get("exit_code") not in (None, 0):
+            raise BoxliteError(f"BoxLite hub pip install failed: {pip_res}")
+
+        if is_up and should_update:
+            stop_py = (
+                "import os, signal, glob, time\n"
+                "for p in glob.glob('/proc/[0-9]*/cmdline'):\n"
+                "    try:\n"
+                "        cmd = open(p, 'rb').read().replace(b'\\x00', b' ').decode(errors='ignore')\n"
+                "        if 'uvicorn' in cmd and 'signboard.hub.app' in cmd:\n"
+                "            os.kill(int(p.split('/')[2]), signal.SIGTERM)\n"
+                "    except Exception:\n"
+                "        pass\n"
+                "time.sleep(1.5)\n"
+            )
+            exec(box_id, ["python3", "-c", stop_py], timeout_s=30.0)
+
+        # Pass only non-secret public URLs on the launch command; secrets/tokens live in box env.
+        start_cmd = (
+            f"nohup env HUB_PUBLIC_URL={shlex.quote(url)} HUB_URL={shlex.quote(url)} "
+            f"RUNTIME_PUBLIC_URL={shlex.quote(rt_url)} RUNTIME_URL={shlex.quote(rt_url)} "
+            f"python3 -m uvicorn signboard.hub.app:app --host 0.0.0.0 --port {int(port)} "
+            "--log-level warning > /tmp/hub.log 2>&1 &"
+        )
+        exec(box_id, start_cmd, wait=False)
+
+        last_err: str | None = None
+        for _ in range(35):
+            try:
+                resp = httpx.get(
+                    f"{url}/health",
+                    headers={"X-BoxLite-Skip-Preview-Warning": "true"},
+                    timeout=5.0,
+                    follow_redirects=True,
+                )
+                if resp.status_code == 200:
+                    break
+                last_err = f"HTTP {resp.status_code}"
+            except httpx.HTTPError as exc:
+                last_err = str(exc)
+            time.sleep(1.0)
+        else:
+            raise BoxliteError(f"BoxLite hub at {url} did not pass /health: {last_err}")
+
+    update_state(
+        {
+            "HUB_PUBLIC_URL": url,
+            "boxlite": {
+                "hub_box_id": box_id,
+                "hub_public_url": url,
+                "auto_stop": info.get("auto_stop", 0),
+                "gemini_secret_mode": secret_mode,
+            },
+        }
+    )
     return {
         "skipped": False,
         "box_id": box_id,
         "name": info.get("name", "signboard-hub"),
         "auto_stop": info.get("auto_stop", 0),
+        "public_url": url,
+        "runtime_url": rt_url,
+        "secret_mode": secret_mode,
     }
 
 

@@ -1,0 +1,132 @@
+{
+  "provider": "sandcovery (ec2)",
+  "route": {
+    "strategy": "fastest",
+    "slug": "sandcovery/1x2:cheapest",
+    "proof": {
+      "cheapest": {
+        "name": "Agent37",
+        "price_micros": 6028
+      },
+      "size": "2x4"
+    },
+    "refusal": null,
+    "candidates": [
+      {
+        "latency_ms": 225,
+        "name": "Daytona",
+        "price_micros": 165600,
+        "provider": "daytona",
+        "refusal": null,
+        "uptime": 1
+      },
+      {
+        "latency_ms": 334,
+        "name": "Baseten Sandboxes",
+        "price_micros": 215400,
+        "provider": "baseten",
+        "refusal": null,
+        "uptime": 1
+      },
+      {
+        "latency_ms": 417,
+        "name": "E2B",
+        "price_micros": 165600,
+        "provider": "e2b",
+        "refusal": null,
+        "uptime": 1
+      },
+      {
+        "latency_ms": 534,
+        "name": "OmniRun",
+        "price_micros": 54326,
+        "provider": "omnirun",
+        "refusal": null,
+        "uptime": 1
+      },
+      {
+        "latency_ms": 551,
+        "name": "Anona Compute",
+        "price_micros": 120000,
+        "provider": "anona",
+        "refusal": null,
+        "uptime": 1
+      }
+    ],
+    "egress_mode": "provider_default",
+    "budget_fallback": "1x2:cheapest_180s"
+  },
+  "estimate": {
+    "data": [
+      {
+        "capacity": [
+          "sandcovery"
+        ],
+        "hourly_micro_usd": 64600,
+        "provider": "ec2",
+        "rate_card_version": "2026-12-03",
+        "slug": "ec2/1x2",
+        "ttl_micro_usd": 3230
+      }
+    ]
+  },
+  "attempts": [
+    {
+      "attempt": 1,
+      "passed": true,
+      "failures": [],
+      "duration_s": 99.43,
+      "sandbox_attempts": [
+        {
+          "duration_ms": 35393,
+          "failure": null,
+          "provider": "ec2",
+          "started_at": "2026-12-13T06:46:18.522Z"
+        }
+      ]
+    }
+  ],
+  "duration_s": 99.43,
+  "checks": [
+    {
+      "name": "mcp_handshake_and_tools",
+      "passed": true,
+      "detail": "5 tools verified with valid JSON Schema"
+    },
+    {
+      "name": "exact_service_quotes",
+      "passed": true,
+      "detail": "Quoted 19 items accurately"
+    },
+    {
+      "name": "surface_consistency",
+      "passed": true,
+      "detail": "HTML, JSON-LD, llms.txt, and MCP match"
+    },
+    {
+      "name": "closed_and_outside_hours_refused",
+      "passed": true,
+      "detail": "Closed days and after-hours slots refused with reasons"
+    },
+    {
+      "name": "edge_cases_and_safety",
+      "passed": true,
+      "detail": "All 6 edge cases handled cleanly"
+    },
+    {
+      "name": "parallel_slot_race",
+      "passed": true,
+      "detail": "20 parallel requests -> 2 holds (chairs=2), 18 slot_full"
+    },
+    {
+      "name": "never_auto_confirms",
+      "passed": true,
+      "detail": "All request_booking calls returned pending_owner_approval or clean refusal"
+    }
+  ],
+  "failures": [],
+  "owner_questions": [],
+  "demand_gaps": [
+    "bridal"
+  ]
+}

@@ -27,6 +27,8 @@ class HubEventBus:
             "live_url": None,
         }
         self.bookings: list[dict[str, Any]] = []
+        self.caller_log: list[dict[str, Any]] = []
+        self.caller_running: bool = False
         self._subscribers: list[tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]] = []
 
     def subscribe(self) -> tuple[asyncio.AbstractEventLoop, asyncio.Queue[dict[str, Any]]]:
@@ -91,12 +93,31 @@ class HubEventBus:
                 self.bookings[idx] = booking
         self.emit("booking_updated", booking)
 
+    def append_caller_step(self, step: dict[str, Any]) -> dict[str, Any]:
+        entry = {"ts": datetime.now(IST).isoformat(), **step}
+        with self._lock:
+            self.caller_log.append(entry)
+        self.emit("caller_step", entry)
+        return entry
+
+    def set_caller_running(self, running: bool) -> None:
+        with self._lock:
+            self.caller_running = running
+        self.emit("caller_status", {"running": running})
+
+    def clear_caller_log(self) -> None:
+        with self._lock:
+            self.caller_log.clear()
+        self.emit("caller_cleared", {})
+
     def snapshot(self) -> dict[str, Any]:
         with self._lock:
             return {
                 "mirror_log": list(self.mirror_log),
                 "pipeline": json.loads(json.dumps(self.pipeline)),
                 "bookings": list(self.bookings),
+                "caller_log": list(self.caller_log),
+                "caller_running": self.caller_running,
             }
 
 

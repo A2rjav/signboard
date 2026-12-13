@@ -26,11 +26,14 @@ def notify_booking_requested(booking: Booking) -> bool:
         "booking": booking.model_dump(),
     }
     try:
-        with httpx.Client(timeout=3.0) as client:
+        with httpx.Client(timeout=5.0, follow_redirects=True) as client:
             resp = client.post(
                 url,
                 json=payload,
-                headers={"X-Runtime-Token": token},
+                headers={
+                    "X-Runtime-Token": token,
+                    "X-BoxLite-Skip-Preview-Warning": "true",
+                },
             )
             if resp.status_code >= 400:
                 logger.warning("Hub rejected runtime event (%s): %s", resp.status_code, resp.text)

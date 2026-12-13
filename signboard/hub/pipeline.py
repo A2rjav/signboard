@@ -98,6 +98,7 @@ def run_rules_and_staging(
 
     report = report.model_copy(update={"attempts": attempts})
     rules_gen.save_rules_version(updated_spec.slug, rules_source)
+    state.save_staging_report(updated_spec.slug, report)
 
     if bus:
         bus.update_pipeline("staging", report.model_dump())

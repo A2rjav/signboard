@@ -283,6 +283,17 @@ def create_runtime_app(
         bookings = store.list_bookings(shop_slug=shop_slug, status=status)
         return {"ok": True, "bookings": [b.model_dump() for b in bookings]}
 
+    @app.post("/internal/shops/{slug}/reset-bookings")
+    def internal_reset_shop_bookings(
+        slug: str,
+        x_runtime_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _verify_token(x_runtime_token)
+        if not store.get_shop(slug):
+            raise HTTPException(status_code=404, detail=f"Shop '{slug}' not found")
+        deleted = store.reset_shop_bookings(slug)
+        return {"ok": True, "slug": slug, "deleted_bookings": deleted}
+
     @app.put("/internal/wellknown/verify")
     def internal_set_wellknown_verify(
         payload: WellknownVerifyPayload,

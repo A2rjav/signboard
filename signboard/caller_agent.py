@@ -11,7 +11,7 @@ import secrets
 import sys
 import time
 from datetime import datetime, timedelta, timezone
-from typing import Any
+from typing import Any, Callable
 from urllib.parse import urlparse
 
 import httpx
@@ -66,14 +66,15 @@ def _cached_tool_step(
     history_summary: str,
     declarations: list[types.FunctionDeclaration],
     contents: list[types.Content],
+    use_cache: bool = True,
 ) -> dict[str, Any]:
-    """Call Gemini function-calling for one turn with disk cache."""
+    """Call Gemini function-calling for one turn with optional disk cache."""
     settings = get_settings()
     digest = hashlib.sha256(
         f"caller:{model}:{need}:{step_idx}:{history_summary}".encode("utf-8")
     ).hexdigest()
     cache_path = settings.cache_dir / f"caller_{digest}.json"
-    if cache_path.exists():
+    if use_cache and cache_path.exists():
         cached = json.loads(cache_path.read_text(encoding="utf-8"))
         if "model_content" in cached or not cached.get("calls"):
             return cached
@@ -153,7 +154,18 @@ def _extract_mcp_url_from_candidate(
     return None
 
 
-def _resolve_wellknown_mcp_url(need: str) -> tuple[str, str | None]:
+def _emit(cb: Callable[[dict[str, Any]], None] | None, event: dict[str, Any]) -> None:
+    if cb is not None:
+        try:
+            cb(event)
+        except Exception:
+            pass
+
+
+def _resolve_wellknown_mcp_url(
+    need: str,
+    event_cb: Callable[[dict[str, Any]], None] | None = None,
+) -> tuple[str, str | None]:
     """Discover candidates via Wellknown POST /resolve and GET /search, filtered to our data/state.json listings."""
     handles, agent_ids, shops_by_slug = state.get_wellknown_filters()
     if not handles and not agent_ids:
@@ -161,6 +173,8 @@ def _resolve_wellknown_mcp_url(need: str) -> tuple[str, str | None]:
             "No Signboard shops registered in data/state.json yet. "
             "Onboard a shop with WELLKNOWN_SUBMIT=1 or pass --url explicitly."
         )
+
+    _emit(event_cb, {"type": "wellknown_start", "need": need})
 
     candidates: list[dict[str, Any]] = []
     seen_keys: set[str] = set()
@@ -228,6 +242,7 @@ def _resolve_wellknown_mcp_url(need: str) -> tuple[str, str | None]:
         ]
 
     print(f"[Caller] Wellknown discovered {len(candidates)} candidate(s):")
+    candidate_summaries: list[dict[str, Any]] = []
     for cand in candidates:
         cid = str(cand.get("id") or "")
         chandle = str(cand.get("handle") or "")
@@ -238,11 +253,32 @@ def _resolve_wellknown_mcp_url(need: str) -> tuple[str, str | None]:
             f"  - [{cand.get('_source')}] {chandle or cid} ({cid}) "
             f"status={cand.get('status')} endpoint={ep}{marker}"
         )
+        candidate_summaries.append(
+            {
+                "id": cid,
+                "handle": chandle,
+                "name": cand.get("name") or chandle or cid,
+                "status": cand.get("status"),
+                "source": cand.get("_source"),
+                "endpoint": ep,
+                "ours": is_ours,
+            }
+        )
 
     for cand in matched:
         mcp = _extract_mcp_url_from_candidate(cand, shops_by_slug)
         if mcp:
-            return mcp, str(cand.get("id") or cand.get("handle") or "")
+            selected_id = str(cand.get("id") or cand.get("handle") or "")
+            _emit(
+                event_cb,
+                {
+                    "type": "wellknown_candidates",
+                    "candidates": candidate_summaries,
+                    "selected_mcp_url": mcp,
+                    "selected_agent_id": selected_id,
+                },
+            )
+            return mcp, selected_id
 
     # Fallback: if Wellknown index hasn't surfaced the newly-crawled listing in search/resolve yet,
     # look up our stored handle directly via GET /agents/{handle} and verify its state record.
@@ -252,7 +288,17 @@ def _resolve_wellknown_mcp_url(need: str) -> tuple[str, str | None]:
                 f"[Caller] Note: Wellknown search/resolve did not yet rank newly submitted {info.get('handle')}; "
                 f"falling back to registered handle from data/state.json (slug={slug})."
             )
-            return str(info["mcp_url"]), str(info.get("agent_id") or info.get("handle") or "")
+            selected_id = str(info.get("agent_id") or info.get("handle") or "")
+            _emit(
+                event_cb,
+                {
+                    "type": "wellknown_candidates",
+                    "candidates": candidate_summaries,
+                    "selected_mcp_url": str(info["mcp_url"]),
+                    "selected_agent_id": selected_id,
+                },
+            )
+            return str(info["mcp_url"]), selected_id
 
     raise RuntimeError(f"Wellknown returned no matching Signboard MCP URL for need: {need}")
 
@@ -411,11 +457,13 @@ def run_caller(
     poll_interval_s: float = 2.0,
     max_wait_s: float = 300.0,
     fast: bool = False,
+    event_cb: Callable[[dict[str, Any]], None] | None = None,
+    use_cache: bool = True,
 ) -> dict[str, Any]:
     """Execute the caller agent flow via MCP + Gemini function calling and poll until decided."""
     provider_agent_id: str | None = None
     if use_wellknown and not mcp_url:
-        mcp_url, provider_agent_id = _resolve_wellknown_mcp_url(need)
+        mcp_url, provider_agent_id = _resolve_wellknown_mcp_url(need, event_cb=event_cb)
     if not mcp_url:
         raise ValueError("Either --url or --wellknown must supply a shop MCP URL")
 
@@ -447,7 +495,17 @@ def run_caller(
         client.post(mcp_url, json={"jsonrpc": "2.0", "method": "notifications/initialized"})
         tools_res = _mcp_rpc(client, mcp_url, 2, "tools/list")
         tools = tools_res["result"]["tools"]
-        print(f"[Caller] Handshake OK (protocol={proto}), discovered {len(tools)} tools: {[t['name'] for t in tools]}")
+        tool_names = [t["name"] for t in tools]
+        print(f"[Caller] Handshake OK (protocol={proto}), discovered {len(tools)} tools: {tool_names}")
+        _emit(
+            event_cb,
+            {
+                "type": "mcp_connected",
+                "mcp_url": mcp_url,
+                "protocol": proto,
+                "tools": tool_names,
+            },
+        )
 
         declarations = [
             types.FunctionDeclaration(
@@ -479,6 +537,9 @@ def run_caller(
         req_id = 10
 
         for step_idx in range(8):
+            step_kwargs: dict[str, Any] = {}
+            if not use_cache:
+                step_kwargs["use_cache"] = False
             step_data = _cached_tool_step(
                 model=model,
                 need=need,
@@ -486,6 +547,7 @@ def run_caller(
                 history_summary=json.dumps(history_trace, sort_keys=True, ensure_ascii=False),
                 declarations=declarations,
                 contents=contents,
+                **step_kwargs,
             )
             calls = step_data.get("calls") or []
             if not calls:
@@ -502,9 +564,11 @@ def run_caller(
                     fn_args.setdefault("customer_name", customer_name)
                     fn_args.setdefault("agent_name", agent_name)
                 print(f"[Caller] -> Tool call: {fn_name}({json.dumps(fn_args, ensure_ascii=False)})")
+                _emit(event_cb, {"type": "tool_call", "name": fn_name, "args": fn_args})
                 req_id += 1
                 tool_out = _call_mcp_tool(client, mcp_url, req_id, fn_name, fn_args)
                 print(f"[Caller] <- Tool result: {json.dumps(tool_out, ensure_ascii=False)}")
+                _emit(event_cb, {"type": "tool_result", "name": fn_name, "result": tool_out})
 
                 history_trace.append({"name": fn_name, "args": fn_args, "out": tool_out})
                 model_parts.append(types.Part.from_function_call(name=fn_name, args=fn_args))
@@ -528,6 +592,15 @@ def run_caller(
 
         booking_id = booking_result["booking_id"]
         print(f"[Caller] Booking {booking_id} created (status={booking_result.get('status')}, quote=₹{booking_result.get('quote_inr')}). Polling status...")
+        _emit(
+            event_cb,
+            {
+                "type": "booking_pending",
+                "booking_id": booking_id,
+                "status": booking_result.get("status"),
+                "quote_inr": booking_result.get("quote_inr"),
+            },
+        )
 
         deadline = time.monotonic() + max_wait_s
         final_status: dict[str, Any] = booking_result
@@ -539,9 +612,18 @@ def run_caller(
             print(f"[Caller] Poll get_booking_status({booking_id}) -> {status_val}")
             if status_val in ("confirmed", "declined", "expired"):
                 print(f"[Caller] Final booking status: {status_val} (₹{st.get('quote_inr')})")
+                _emit(
+                    event_cb,
+                    {
+                        "type": "booking_decided",
+                        "booking_id": booking_id,
+                        "status": status_val,
+                        "quote_inr": st.get("quote_inr"),
+                    },
+                )
                 if receipt:
                     completed_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
-                    final_status["receipt"] = _issue_two_party_receipt(
+                    rcpt = _issue_two_party_receipt(
                         need=need,
                         mcp_url=mcp_url,
                         booking_id=booking_id,
@@ -551,13 +633,16 @@ def run_caller(
                         requested_at=requested_at,
                         completed_at=completed_at,
                     )
+                    final_status["receipt"] = rcpt
+                    _emit(event_cb, {"type": "receipt", "receipt": rcpt})
+                _emit(event_cb, {"type": "done", "result": final_status})
                 return final_status
             time.sleep(poll_interval_s)
 
         print(f"[Caller] Timed out waiting for owner decision. Last status: {final_status.get('status')}")
         if receipt:
             completed_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
-            final_status["receipt"] = _issue_two_party_receipt(
+            rcpt = _issue_two_party_receipt(
                 need=need,
                 mcp_url=mcp_url,
                 booking_id=booking_id,
@@ -567,6 +652,9 @@ def run_caller(
                 requested_at=requested_at,
                 completed_at=completed_at,
             )
+            final_status["receipt"] = rcpt
+            _emit(event_cb, {"type": "receipt", "receipt": rcpt})
+        _emit(event_cb, {"type": "done", "result": final_status})
         return final_status
 
 
