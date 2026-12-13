@@ -1,0 +1,55 @@
+{
+  "calls": [
+    {
+      "name": "request_booking",
+      "args": {
+        "agent_name": "SignboardCaller",
+        "service_id": "haircut-gents-ladies",
+        "customer_name": "Rohan",
+        "start": "2026-12-14T18:00:00+05:30",
+        "variant": "Gents"
+      }
+    }
+  ],
+  "text": "",
+  "model_content": {
+    "parts": [
+      {
+        "media_resolution": null,
+        "code_execution_result": null,
+        "executable_code": null,
+        "file_data": null,
+        "function_call": {
+          "id": "call_12441638270497806865",
+          "args": {
+            "agent_name": "SignboardCaller",
+            "service_id": "haircut-gents-ladies",
+            "customer_name": "Rohan",
+            "start": "2026-12-14T18:00:00+05:30",
+            "variant": "Gents"
+          },
+          "name": "request_booking",
+          "partial_args": null,
+          "will_continue": null
+        },
+        "function_response": null,
+        "inline_data": null,
+        "text": null,
+        "thought": null,
+        "thought_signature": "EvcDCvQDAVjVB3sgI_72Djjcao5cehz03yFlGz6RBP4Qv90Dzo8bXsxE6aoqPmJHq4RFsUVo1fyYInKOOL_1TS9sYEjhrOuCTHj00UctolQwCI7kit24tSsCP7NJJngsHSiovgh1MFoW3YLcW_vj-q6uO7h9bfwDN7stOBvSrr_VxHZCo_KlvA2OwUxCR43QK8tvmWR9HW3rlKYfiI0PKA_5WkqjVklBuZbMbecB3TdM5p9iyzn-BRGePLl853MImBCTU1eOsNqVsR-g0iGwh8S-GqLHaILw1Fm-A0tN4hY4A-jftrQQFuu3tyBUgK8hVETk6T3zQbwfgAeqi-E_h9fK_jVuPcUPlKOn_sR7tOZ3oMljqBgM4d65TeiNMph-K43c8dBNmntCaggbl2zoEzCJJ3KLxluV6hrPVQsUzTBYgMdA4GlBS9Gif-lM9dIx6nLOuJitTdDtjI3xDmf-IzM4qEEPIiasqlZbddBOsmO-ClHMHVGi9MfdvU3ZDftJLm_uLh1B78b1SYXwTVCbUD4v8ChpmF-dgiEtT6FoRS-BWPKX8ZRvYhStjYERdIqnOAMwH-r45gXwkMT0oxP530w_AuFq57IGKSXmY3ki3x6SAVL5u5v_6z34ooLjvonaryz6QmxMC91ui6p01HyXzhFHIEA1lxOCvMs=",
+        "video_metadata": null,
+        "tool_call": null,
+        "tool_response": null,
+        "part_metadata": null,
+        "audio_transcription": null,
+        "media_processing": null,
+        "speech_metadata": null,
+        "document_metadata": null,
+        "spreadsheet_metadata": null,
+        "audio_metadata": null,
+        "image_metadata": null
+      }
+    ],
+    "role": "model"
+  }
+}

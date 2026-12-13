@@ -14,7 +14,7 @@
         "executable_code": null,
         "file_data": null,
         "function_call": {
-          "id": "call_8321692004805729355",
+          "id": "call_3486771093776990838",
           "args": {},
           "name": "list_services",
           "partial_args": null,
@@ -24,7 +24,7 @@
         "inline_data": null,
         "text": null,
         "thought": null,
-        "thought_signature": "EucDCuQDAVjVB3s9duhufoW78HOPLPCnbXRpf_O8lzNc6NUka05ixmoNrMn-3d289UCu1YZhvyZ3UM-W3cGF5w8u9jmV7R_D7WVi3C8xpaNNNAaA7b6dBg_xxdYbXuSoRi2H7qMQh3NMveTw9Nz0tm9QZOzbFRzql1sITxERSNPTFLzy2DXeBREfWx0D69ljwMCx-pCGGLLkeWXyMLrS-oVpa9Bty2u9mbfoaaK9hsc7tCHbrwcjLdVyE5cV_Q7lma4LAlywVDbrP-K7MTifR8znvURCkHLdaz6xxpwKFDXzgqfyw2Z8dQykwMgxo7PJZGDoxBYODEuD2MPOFb4qHDahWLORu63vbA-Pv84o7HApqusCPKnMa1OgFfkWIH6DzxVAIuW6JrU3LzXEzif_CuwGJtJGs-OtwodE41AX1XMwZX0OiAfCT58gpMhvXysZDJT8LNpZvHUW27l0Zhocz_Kvz4vhPRpZEcKtkMOYSxNB5ynNEnuRx9DLPAv8yiIpfCp3MOTXkadi9d21xtn5sDiCfe5j2fq1PtoGErpr-l6tXdijKSvhP3C9gSmCtuHJdtuf7c975aHPCqFiKe2RZg8RyFrvRuRu6evm0Us8o5km3GluVjv8MjLbp5QizdDJZAuPqTgws4rYAA==",
+        "thought_signature": "Er8DCrwDAVjVB3sDo6VSWKH_HuY-LeT0x57TvPZthLCM70foDBbCZ6MfpQnz3K0TN8Cgnp_MblDGOlF8gx_l4BxRRf_doGQIh7ljvbOCytMX8mhL54irM01MRz475xbm5EsBM1fX-3zauipQ5FuRjuaGwwIT9gWZpX2ccos0duv8GDA0VMefHv6dv2z085NIxH5NGjQ20rx-96zb2MVNPiutGzUE4_ZFFS30RvpB8L5OyQYgVA3u7D4KWsvbeGxqkQ3Fa5XJAw24S0wEX_1XykQ4tWkIyTkezqWvgNNrssgnYfQMSgaseTbWhXEInaVQCusnUNfCX1wuCDv9h3yIikd9K034EGeCmQFwjRYwOZxCrt3ll9IBdw3ODCNGzLy3BVn2zpOKK31HFuFbJixa-Pg50Di8b_hydlrfJw_I0SspvDBdLoMXdFT--5Y4fWUkg6yxTs0trWAA-PGBZ2d9DoTvbLv50azlfLc7_5DkLZM2N_4CnQKmKKBE6xQSyX-kw-w2P1k5qPzjdVcFeyl5skmyPqJZm3Pb_tWt-lZkV-P5WRQoyKAWnUghlyOqdhWIJUKo3H1SXUwOrEI22sU5MJco",
         "video_metadata": null,
         "tool_call": null,
         "tool_response": null,

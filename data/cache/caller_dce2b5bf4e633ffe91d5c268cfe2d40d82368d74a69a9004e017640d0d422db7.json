@@ -1,0 +1,51 @@
+{
+  "calls": [
+    {
+      "name": "get_price",
+      "args": {
+        "variant": "Gents",
+        "service_id": "haircut-gents-ladies",
+        "start": "2026-12-14T18:00:00+05:30"
+      }
+    }
+  ],
+  "text": "",
+  "model_content": {
+    "parts": [
+      {
+        "media_resolution": null,
+        "code_execution_result": null,
+        "executable_code": null,
+        "file_data": null,
+        "function_call": {
+          "id": "call_12045395893894308614",
+          "args": {
+            "variant": "Gents",
+            "service_id": "haircut-gents-ladies",
+            "start": "2026-12-14T18:00:00+05:30"
+          },
+          "name": "get_price",
+          "partial_args": null,
+          "will_continue": null
+        },
+        "function_response": null,
+        "inline_data": null,
+        "text": null,
+        "thought": null,
+        "thought_signature": "EosECogEAVjVB3vwErTvKrOPRlyMjrOrBfaWWYln_d7UdQ4PmOVWrlVS2LFf2lzR54UFOfv9K8dcH3xR3m38_wc1sXsL3aGd18_gRziS1We2fs0iCxHbjH1yyRmwbzCugGp2KUSZVUxRHLjF4QkbBfXQ1orfhkBC7Hwbxbg3jITQRHZsoc68e0bhdUYtyiw408hRYILJVnSKft-a8qNj8OMurrD3EdHPiPU4N4O5aHPCsTTwkLu-Hokh_JJ2Toe2j7tiNqyKoEwwyBFY4bgV0Yp9Mc8bdSBIF64RLY1TCZ_tu78SgzxWos7be5iC2_GYKtEZqjDEaKtW1MKxpXWfTC0_QwiTw3N_aLOb7s_K1wfvcYwHwdIJ0QTOIsTK31wTYw6F3-7gmw0fTvy12BTExAhm8ISSNOGypcGftykQaRQB4qSu7Inb1eZv7htQF_pt5v84nVNc04o87PNvu_hfzI_p41tbD6iJyJMowX-pRXtJRMHWXWnuMlo4PEMsX7_jP0aZPBqEDXY_uer_rj68rttCGu7X-Z3JV_lWusn2jygCa0iFVllz2p7UC5oCDOP4hMO5V9qEYmTGckotPOmuXl5KiTFD2yJC1Dn_Rabt3GA53h0ghO1E5pF8V4NN6Jedfrj_tvGsK78PcRbX__yGy342Pkj7SiY1yVnA8PrNnaI4hL2VhycLZ9jdXXTIOg==",
+        "video_metadata": null,
+        "tool_call": null,
+        "tool_response": null,
+        "part_metadata": null,
+        "audio_transcription": null,
+        "media_processing": null,
+        "speech_metadata": null,
+        "document_metadata": null,
+        "spreadsheet_metadata": null,
+        "audio_metadata": null,
+        "image_metadata": null
+      }
+    ],
+    "role": "model"
+  }
+}

@@ -193,14 +193,22 @@ def create_runtime_app(
         )
         if booking is None:
             feedback = "Sorry, all chairs are already held for that slot. Please pick another time."
+            is_err = True
         else:
             notify.notify_booking_requested(booking)
             feedback = (
                 f"Booking request {booking.id} submitted (₹{booking.quote_inr}). "
                 "Pending owner approval."
             )
+            is_err = False
         return HTMLResponse(
-            render_booking_page(spec, _base_url(request), shop.get("wellknown_status"), feedback)
+            render_booking_page(
+                spec,
+                _base_url(request),
+                shop.get("wellknown_status"),
+                feedback,
+                feedback_is_error=is_err,
+            )
         )
 
     @app.get("/s/{slug}/llms.txt", response_class=PlainTextResponse)
