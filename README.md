@@ -45,9 +45,9 @@ Signboard turns one WhatsApp photo of a local shop's rate card and a few plain-t
 
 ## Watch
 
-[![Signboard live Owner Hub preview — click to watch the 2:57 narrated demo](docs/ui_review/v4_hub_1440x900.png)](docs/submission/signboard_demo.mp4)
+[![Signboard live Owner Hub preview — click to watch the 2:57 narrated demo](docs/ui_review/v4_hub_1440x900.png)](https://youtu.be/J-WqEUYWy8o)
 
-- **Demo video (2:57, narrated):** [`docs/submission/signboard_demo.mp4`](docs/submission/signboard_demo.mp4)
+- **Demo video (2:57, narrated):** [YouTube](https://youtu.be/J-WqEUYWy8o) · [MP4 in repo](docs/submission/signboard_demo.mp4)
 - **Pitch deck (12 slides):** [`docs/submission/slides.pdf`](docs/submission/slides.pdf) · [`docs/submission/slides.html`](docs/submission/slides.html)
 
 ## The problem

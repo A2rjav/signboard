@@ -61,6 +61,7 @@ Signboard separates an owner control plane from an untrusted shop runtime:
 ---
 
 ## Reference Links (Verified Live)
+- **Demo Video (YouTube)**: https://youtu.be/J-WqEUYWy8o
 - **GitHub Repository**: https://github.com/A2rjav/signboard
 - **Live Demo / Judge Dashboard (Hub on BoxLite)**: https://8800-d-6745747a59303069336d7931.proxy.boxlite.ai/
 - **Live Demo Booking Page (BoxLite)**: https://8801-d-77766c666a6d725741447271.proxy.boxlite.ai/s/shree-unisex-salon
