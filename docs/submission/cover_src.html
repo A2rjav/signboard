@@ -1,0 +1,643 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=1280, initial-scale=1.0" />
+<title>Signboard — AI agents book, not ring.</title>
+<style>
+  :root {
+    --red: #8B1E22;
+    --red-dark: #5E1215;
+    --cream: #F5EBDD;
+    --cream-light: #FCF6EC;
+    --brass: #B8925A;
+    --brass-light: #D9B77E;
+    --dark: #1F1410;
+    --muted: #5A4338;
+    --ok: #1E663A;
+    --ok-bg: #E7F5EC;
+    --wa-header: #0E5A49;
+    --wa-bg: #EAE1D3;
+    --wa-sent: #D7F4D2;
+  }
+
+  * {
+    box-sizing: border-box;
+    margin: 0;
+    padding: 0;
+  }
+
+  html, body {
+    width: 1280px;
+    height: 720px;
+    overflow: hidden;
+    background: var(--dark);
+    color: var(--dark);
+    font-family: "Segoe UI", "Trebuchet MS", system-ui, -apple-system, sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  .canvas {
+    width: 1280px;
+    height: 720px;
+    background: var(--cream);
+    border: 8px solid var(--red);
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+  }
+
+  /* TOP HEADER */
+  .top-bar {
+    background: linear-gradient(180deg, var(--red) 0%, var(--red-dark) 100%);
+    border-bottom: 4px solid var(--brass);
+    padding: 16px 36px 14px 36px;
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    position: relative;
+    z-index: 2;
+  }
+
+  .wordmark {
+    font-family: Georgia, "Times New Roman", serif;
+    font-size: 56px;
+    font-weight: 700;
+    color: var(--cream);
+    letter-spacing: 0.5px;
+    line-height: 1;
+    text-shadow: 0 2px 0 rgba(31, 20, 16, 0.45);
+  }
+
+  .tagline {
+    font-size: 32px;
+    font-weight: 700;
+    color: var(--brass-light);
+    letter-spacing: 0.3px;
+    line-height: 1;
+  }
+
+  /* MAIN 3-PANEL FLOW */
+  .story {
+    flex: 1;
+    display: flex;
+    align-items: stretch;
+    justify-content: space-between;
+    padding: 20px 30px 18px 30px;
+    gap: 10px;
+    position: relative;
+    z-index: 2;
+    min-height: 0;
+  }
+
+  .panel {
+    flex: 1;
+    background: var(--cream-light);
+    border: 2.5px solid var(--brass);
+    border-radius: 14px;
+    padding: 14px 16px 16px 16px;
+    display: flex;
+    flex-direction: column;
+    box-shadow: 0 6px 18px rgba(31, 20, 16, 0.12);
+    min-width: 0;
+  }
+
+  .panel-head {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 12px;
+    padding-bottom: 10px;
+    border-bottom: 2px solid rgba(184, 146, 90, 0.35);
+  }
+
+  .step-num {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    background: var(--red);
+    color: var(--cream);
+    border: 2px solid var(--brass);
+    font-size: 20px;
+    font-weight: 800;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .panel-title {
+    font-size: 23px;
+    font-weight: 800;
+    color: var(--dark);
+    letter-spacing: -0.2px;
+    line-height: 1.1;
+  }
+
+  .arrow-col {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 42px;
+    flex-shrink: 0;
+  }
+
+  .arrow-badge {
+    width: 40px;
+    height: 40px;
+    border-radius: 50%;
+    background: var(--red);
+    border: 2.5px solid var(--brass);
+    color: var(--cream);
+    font-size: 24px;
+    font-weight: 900;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    box-shadow: 0 4px 10px rgba(31, 20, 16, 0.22);
+    line-height: 1;
+  }
+
+  /* PANEL 1: PHONE WITH WHATSAPP */
+  .phone-shell {
+    flex: 1;
+    background: var(--dark);
+    border-radius: 22px;
+    padding: 8px;
+    border: 2px solid var(--brass);
+    display: flex;
+    flex-direction: column;
+    box-shadow: 0 6px 14px rgba(31, 20, 16, 0.22);
+    min-height: 0;
+  }
+
+  .phone-screen {
+    flex: 1;
+    background: var(--wa-bg);
+    border-radius: 15px;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    min-height: 0;
+  }
+
+  .wa-top {
+    background: var(--wa-header);
+    color: #FFFFFF;
+    padding: 8px 14px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    font-size: 16px;
+    font-weight: 700;
+  }
+
+  .wa-status {
+    font-size: 12px;
+    font-weight: 600;
+    background: rgba(255, 255, 255, 0.18);
+    padding: 2px 8px;
+    border-radius: 10px;
+  }
+
+  .wa-chat {
+    flex: 1;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 0;
+  }
+
+  .bubble-photo {
+    align-self: flex-end;
+    width: 92%;
+    background: var(--wa-sent);
+    border: 1px solid rgba(30, 102, 58, 0.25);
+    border-radius: 12px 12px 2px 12px;
+    padding: 6px;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.1);
+  }
+
+  .photo-crop {
+    width: 100%;
+    height: 228px;
+    border-radius: 8px;
+    overflow: hidden;
+    border: 1px solid rgba(31, 20, 16, 0.18);
+    background: #FFFFFF;
+  }
+
+  .photo-crop img {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    object-position: 50% 6%;
+    transform: scale(1.13);
+    transform-origin: center top;
+    display: block;
+  }
+
+  .photo-caption {
+    margin-top: 5px;
+    font-size: 14px;
+    font-weight: 700;
+    color: #164427;
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 0 4px;
+  }
+
+  .bubble-owner {
+    align-self: flex-start;
+    background: #FFFFFF;
+    border: 1.5px solid rgba(31, 20, 16, 0.16);
+    border-radius: 12px 12px 12px 2px;
+    padding: 9px 14px;
+    box-shadow: 0 2px 6px rgba(0, 0, 0, 0.1);
+    display: flex;
+    align-items: center;
+    gap: 10px;
+  }
+
+  .owner-label {
+    font-size: 15px;
+    font-weight: 700;
+    color: var(--muted);
+  }
+
+  .reply-one {
+    background: var(--ok);
+    color: #FFFFFF;
+    font-size: 24px;
+    font-weight: 800;
+    width: 36px;
+    height: 36px;
+    border-radius: 8px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+  }
+
+  .reply-meaning {
+    font-size: 17px;
+    font-weight: 800;
+    color: var(--ok);
+  }
+
+  /* PANEL 2: TESTED */
+  .test-banner {
+    background: var(--ok);
+    color: #FFFFFF;
+    border-radius: 10px;
+    padding: 14px 16px;
+    margin-bottom: 14px;
+    border: 2px solid #164C2B;
+    box-shadow: 0 3px 8px rgba(30, 102, 58, 0.2);
+  }
+
+  .test-kicker {
+    font-size: 15px;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.8px;
+    color: #C9F0D6;
+    margin-bottom: 4px;
+  }
+
+  .test-main {
+    font-size: 24px;
+    font-weight: 800;
+    line-height: 1.15;
+  }
+
+  .test-time {
+    display: inline-block;
+    margin-top: 6px;
+    background: rgba(255, 255, 255, 0.18);
+    padding: 3px 10px;
+    border-radius: 6px;
+    font-size: 18px;
+    font-weight: 800;
+    color: #FFFFFF;
+  }
+
+  .tick-list {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .tick-row {
+    flex: 1;
+    background: #FFFFFF;
+    border: 2px solid rgba(184, 146, 90, 0.55);
+    border-radius: 10px;
+    padding: 12px 14px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+  }
+
+  .tick-icon {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    background: var(--ok-bg);
+    border: 2px solid var(--ok);
+    color: var(--ok);
+    font-size: 20px;
+    font-weight: 900;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  .tick-text {
+    font-size: 22px;
+    font-weight: 700;
+    color: var(--dark);
+    line-height: 1.15;
+  }
+
+  /* PANEL 3: BOOKED BY AN AGENT */
+  .agent-stack {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .mcp-card {
+    flex: 1;
+    background: var(--dark);
+    color: var(--cream);
+    border-radius: 12px;
+    border: 2px solid var(--brass);
+    padding: 18px 18px;
+    display: flex;
+    flex-direction: column;
+    justify-content: space-between;
+    gap: 12px;
+  }
+
+  .mcp-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+  }
+
+  .mcp-label {
+    font-size: 20px;
+    font-weight: 800;
+    color: var(--brass-light);
+    letter-spacing: 0.2px;
+  }
+
+  .mcp-fn {
+    background: var(--red);
+    border: 1.5px solid var(--brass);
+    color: var(--cream);
+    font-family: Consolas, "Courier New", monospace;
+    font-size: 19px;
+    font-weight: 700;
+    padding: 7px 12px;
+    border-radius: 6px;
+    align-self: flex-start;
+  }
+
+  .booking-details {
+    background: rgba(245, 235, 221, 0.1);
+    border-left: 4px solid var(--brass);
+    padding: 12px 14px;
+    border-radius: 0 8px 8px 0;
+  }
+
+  .booking-item {
+    font-size: 25px;
+    font-weight: 800;
+    color: #FFFFFF;
+    line-height: 1.25;
+  }
+
+  .booking-slot {
+    font-size: 22px;
+    font-weight: 700;
+    color: var(--brass-light);
+    margin-top: 5px;
+  }
+
+  .down-arrow-wrap {
+    display: flex;
+    justify-content: center;
+    align-items: center;
+  }
+
+  .down-arrow {
+    width: 36px;
+    height: 36px;
+    border-radius: 50%;
+    background: var(--red);
+    border: 2px solid var(--brass);
+    color: var(--cream);
+    font-size: 20px;
+    font-weight: 900;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+  }
+
+  .confirm-card {
+    background: var(--ok-bg);
+    border: 2.5px solid var(--ok);
+    border-radius: 12px;
+    padding: 18px 18px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .confirm-sub {
+    font-size: 21px;
+    font-weight: 700;
+    color: var(--dark);
+  }
+
+  .confirm-main {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    font-size: 30px;
+    font-weight: 900;
+    color: var(--ok);
+    line-height: 1.1;
+  }
+
+  .confirm-badge {
+    width: 34px;
+    height: 34px;
+    border-radius: 50%;
+    background: var(--ok);
+    color: #FFFFFF;
+    font-size: 20px;
+    font-weight: 900;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+  }
+
+  /* BOTTOM STRIP */
+  .bottom-strip {
+    background: var(--red-dark);
+    border-top: 3px solid var(--brass);
+    padding: 11px 36px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    position: relative;
+    z-index: 2;
+  }
+
+  .sponsors {
+    font-size: 21px;
+    font-weight: 700;
+    color: var(--cream);
+    letter-spacing: 1px;
+  }
+
+  .sep {
+    color: var(--brass-light);
+    margin: 0 14px;
+  }
+</style>
+</head>
+<body>
+  <div class="canvas">
+    <!-- TOP HEADER -->
+    <header class="top-bar">
+      <div class="wordmark">Signboard</div>
+      <div class="tagline">AI agents book, not ring.</div>
+    </header>
+
+    <!-- THREE-PANEL STORY -->
+    <main class="story">
+      <!-- PANEL 1: PHONE WITH WHATSAPP -->
+      <section class="panel">
+        <div class="panel-head">
+          <div class="step-num">1</div>
+          <div class="panel-title">Phone with WhatsApp</div>
+        </div>
+        <div class="phone-shell">
+          <div class="phone-screen">
+            <div class="wa-top">
+              <span>WhatsApp</span>
+              <span class="wa-status">Photo sent</span>
+            </div>
+            <div class="wa-chat">
+              <div class="bubble-photo">
+                <div class="photo-crop">
+                  <img src="../../demo/shree_salon.png" alt="Shop price list" />
+                </div>
+                <div class="photo-caption">
+                  <span>Price list photo</span>
+                  <span>&#10003;&#10003;</span>
+                </div>
+              </div>
+              <div class="bubble-owner">
+                <span class="owner-label">Owner:</span>
+                <span class="reply-one">1</span>
+                <span class="reply-meaning">Approve</span>
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <div class="arrow-col" aria-hidden="true">
+        <div class="arrow-badge">&rarr;</div>
+      </div>
+
+      <!-- PANEL 2: TESTED -->
+      <section class="panel">
+        <div class="panel-head">
+          <div class="step-num">2</div>
+          <div class="panel-title">Tested</div>
+        </div>
+        <div class="test-banner">
+          <div class="test-kicker">Sandcovery</div>
+          <div class="test-main">7/7 checks passed</div>
+          <div class="test-time">51.08 s</div>
+        </div>
+        <div class="tick-list">
+          <div class="tick-row">
+            <div class="tick-icon">&#10003;</div>
+            <div class="tick-text">Exact quotes</div>
+          </div>
+          <div class="tick-row">
+            <div class="tick-icon">&#10003;</div>
+            <div class="tick-text">Parallel slot race</div>
+          </div>
+          <div class="tick-row">
+            <div class="tick-icon">&#10003;</div>
+            <div class="tick-text">Never auto-confirms</div>
+          </div>
+        </div>
+      </section>
+
+      <div class="arrow-col" aria-hidden="true">
+        <div class="arrow-badge">&rarr;</div>
+      </div>
+
+      <!-- PANEL 3: BOOKED BY AN AGENT -->
+      <section class="panel">
+        <div class="panel-head">
+          <div class="step-num">3</div>
+          <div class="panel-title">Booked by an agent</div>
+        </div>
+        <div class="agent-stack">
+          <div class="mcp-card">
+            <div class="mcp-head">
+              <span class="mcp-label">AI agent &rarr; MCP</span>
+            </div>
+            <div class="mcp-fn">request_booking</div>
+            <div class="booking-details">
+              <div class="booking-item">Gents haircut &middot; ₹300</div>
+              <div class="booking-slot">Mon 6 PM</div>
+            </div>
+          </div>
+
+          <div class="down-arrow-wrap" aria-hidden="true">
+            <div class="down-arrow">&darr;</div>
+          </div>
+
+          <div class="confirm-card">
+            <div class="confirm-sub">Owner tapped <strong>1</strong></div>
+            <div class="confirm-main">
+              <span class="confirm-badge">&#10003;</span>
+              <span>Confirmed</span>
+            </div>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <!-- BOTTOM STRIP -->
+    <footer class="bottom-strip">
+      <div class="sponsors">
+        Wellknown<span class="sep">&middot;</span>Sandcovery<span class="sep">&middot;</span>BoxLite
+      </div>
+    </footer>
+  </div>
+</body>
+</html>

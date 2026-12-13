@@ -7,7 +7,7 @@
 ## For judges: try it
 
 - **GitHub Repo (public):** https://github.com/A2rjav/signboard
-- **Public Owner Hub Dashboard:** https://8800-d-54786a3949576b747a504631.proxy.boxlite.ai/
+- **Public Owner Hub Dashboard:** https://8800-d-6745747a59303069336d7931.proxy.boxlite.ai/
 - **Live Demo Booking Page:** https://8801-d-77766c666a6d725741447271.proxy.boxlite.ai/s/shree-unisex-salon
 - **Wellknown Agent Listing:** https://wellknown.network/agents/shree-unisex-salon
 
@@ -26,7 +26,7 @@
 flowchart LR
     Owner["Shop Owner\nWhatsApp / Browser Phone Mirror"] -->|"1. Rate-card photo & rules\n6. Reply '1' to confirm"| Hub
 
-    subgraph CP["Control-Plane Hub (signboard/hub/app.py · BoxLite Txj9IWktzPF1 · auto_stop=0)"]
+    subgraph CP["Control-Plane Hub (signboard/hub/app.py · BoxLite gEtzY00i3my1 · auto_stop=0)"]
         Hub["Conversation Engine\n& Pipeline Orchestrator"]
         Gemini["Gemini 3.5 Flash\n(extract.py + rules_gen.py\nSHA-256 disk cache)"]
         AST["AST Safety Gate\n(datetime & math only)"]
@@ -36,7 +36,7 @@ flowchart LR
     AST -->|"2. Boot untrusted rules.py\n& template server"| SC
 
     subgraph SC["Sandcovery Staging (ec2 · route fastest)"]
-        Suite["7-Check MCP/HTTP Contract Suite\nAttempt 1: 99.43s (boot 35.4s) · 7/7 passed\n(quotes, surface parity, fuzz,\n20-parallel slot race)"]
+        Suite["7-Check MCP/HTTP Contract Suite\nAttempt 1: 51.08s (boot 3.3s) · 7/7 passed\n(quotes, surface parity, fuzz,\n20-parallel slot race)"]
     end
 
     Suite -->|"If a check fails -> 1 auto-regen\n& owner questions"| Hub
@@ -69,9 +69,9 @@ flowchart LR
 
 ## How Sponsors & Tools Are Used
 
-- **Sandcovery** (`STAGING=sandcovery`): Every uploaded shop's Gemini-generated `rules.py` is treated as untrusted code and booted inside an ephemeral Sandcovery sandbox (`sandcovery (ec2)`, route strategy `fastest`; live Attempt 1 passed **7/7 in 99.43s** with 35.4s sandbox boot). A 7-check HTTP/MCP contract suite verifies `mcp_handshake_and_tools` (5 tools), `exact_service_quotes` (19 items), `surface_consistency` (HTML = JSON-LD = `llms.txt` = MCP), `closed_and_outside_hours_refused`, `edge_cases_and_safety` (6 edge cases), `parallel_slot_race` (20 parallel -> `2` holds, `18` `slot_full`, `chairs=2`), and `never_auto_confirms`. If a check fails, Signboard regenerates the rules once and asks the owner (this safety net exists in code and did not need to trigger in the live run). Streaming `staging_progress` events (`creating_sandbox`, `provider`, `installing`, each check) broadcast over SSE, with automatic `fallback: local (reason)` if Sandcovery is unavailable.
+- **Sandcovery** (`STAGING=sandcovery`): Every uploaded shop's Gemini-generated `rules.py` is treated as untrusted code and booted inside an ephemeral Sandcovery sandbox (`sandcovery (ec2)`, route strategy `fastest`; live Attempt 1 passed **7/7 in 51.08s** with 3.3s sandbox boot). A 7-check HTTP/MCP contract suite verifies `mcp_handshake_and_tools` (5 tools), `exact_service_quotes` (19 items), `surface_consistency` (HTML = JSON-LD = `llms.txt` = MCP), `closed_and_outside_hours_refused`, `edge_cases_and_safety` (6 edge cases), `parallel_slot_race` (20 parallel -> `2` holds, `18` `slot_full`, `chairs=2`), and `never_auto_confirms`. If a check fails, Signboard regenerates the rules once and asks the owner (this safety net exists in code and did not need to trigger in the live run). Streaming `staging_progress` events (`creating_sandbox`, `provider`, `installing`, each check) broadcast over SSE, with automatic `fallback: local (reason)` if Sandcovery is unavailable.
   - Files: [`signboard/staging/sandcovery.py`](signboard/staging/sandcovery.py), [`signboard/staging/suite.py`](signboard/staging/suite.py), [`signboard/staging/local.py`](signboard/staging/local.py), [`signboard/hub/pipeline.py`](signboard/hub/pipeline.py), [`signboard/check_sandcovery.py`](signboard/check_sandcovery.py)
-- **BoxLite Cloud** (`DEPLOY=boxlite`): Hosts both persistent microVM boxes (`auto_stop=0`, inbound enabled): `signboard-hub` (`Txj9IWktzPF1`, port 8800) and `signboard-runtime` (`wvlfjmrWADrq`, port 8801). The Hub uses BoxLite **Placeholder Secrets** (`<BOXLITE_SECRET:gemini>` and `<BOXLITE_SECRET:sandcovery>`) so raw API keys stay in BoxLite's outbound HTTPS proxy, while `signboard-runtime` holds zero Hub, LLM, Sandcovery, or Twilio keys and executes `rules.py` inside an empty-env `rules_worker.py` subprocess.
+- **BoxLite Cloud** (`DEPLOY=boxlite`): Hosts both persistent microVM boxes (`auto_stop=0`, inbound enabled): `signboard-hub` (`gEtzY00i3my1`, port 8800) and `signboard-runtime` (`wvlfjmrWADrq`, port 8801). The Hub uses BoxLite **Placeholder Secrets** (`<BOXLITE_SECRET:gemini>` and `<BOXLITE_SECRET:sandcovery>`) so raw API keys stay in BoxLite's outbound HTTPS proxy, while `signboard-runtime` holds zero Hub, LLM, Sandcovery, or Twilio keys and executes `rules.py` inside an empty-env `rules_worker.py` subprocess.
   - Files: [`signboard/deploy/boxlite.py`](signboard/deploy/boxlite.py), [`signboard/check_boxlite.py`](signboard/check_boxlite.py), [`signboard/runtime/app.py`](signboard/runtime/app.py), [`signboard/runtime/rules_worker.py`](signboard/runtime/rules_worker.py), [`signboard/runtime/store.py`](signboard/runtime/store.py)
 - **Wellknown**: Registers the shop manifest (`ag_3aduuu33ppjz`), completes `well_known_file` ownership verification via `/.well-known/wellknown-verify.txt` (`cl_capnbhx3bdjz`, `claimVerified=true`, `status="live"`), resolves candidate MCP endpoints via `POST /resolve` and `GET /search`, and submits two-party Ed25519-signed task receipts (`POST /receipts`).
   - Files: [`signboard/wellknown.py`](signboard/wellknown.py), [`signboard/check_wellknown.py`](signboard/check_wellknown.py), [`signboard/hub/pipeline.py`](signboard/hub/pipeline.py), [`signboard/caller_agent.py`](signboard/caller_agent.py)
