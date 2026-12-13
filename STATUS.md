@@ -24,9 +24,23 @@
 - **Untested live:** Paid Sandcovery key (`SANDCOVERY_API_KEY`) on non-`ec2` providers (e.g. `daytona`, `baseten`, `e2b`) that support `egress.mode="allowlist"`.
 
 ### 2. BoxLite Cloud (`signboard/deploy/boxlite.py`, `signboard/check_boxlite.py`)
-- **Verified in unit/integration tests (mocked BoxLite REST API):**
-  - `DEPLOY=boxlite` pipeline wiring (`ensure_hub_box` skip when local, `ensure_runtime_box` with `auto_stop=0`, `RUNTIME_PUBLIC_URL` persisted to `data/state.json`, `PUT /internal/shops/{slug}`, dashboard `boxlite` timeline event, and Hub 2s `GET /internal/bookings?status=pending` polling fallback).
-- **Untested live:** `.\.venv\Scripts\python.exe -m signboard.check_boxlite` and live `DEPLOY=boxlite` (`BOXLITE_API_KEY` is not set in `.env`; missing-key handling verified).
+- **Verified live against `https://api.boxlite.ai`:**
+  - `.\.venv\Scripts\python.exe -m signboard.check_boxlite`: created public box (`network.inbound.mode="enabled"`, `auto_stop=0`), started `python3 -m http.server 8080 --bind 0.0.0.0` detached, opened tunnel via `POST /v1/boxes/{box_id}/network/tunnel?port=8080` -> `{"uri": "https://8080-...", "isPublic": true, "token": null}`, verified `set_auto_stop(box_id, 0)` (`already_set`), and removed the test box.
+  - **No interstitial / preview warning on `*.proxy.boxlite.ai`:**
+    - Plain `GET` (no `X-BoxLite-Skip-Preview-Warning` header): `200`, `Server: SimpleHTTP/0.6 Python/3.12.16`, body is our backend's content directly (`Directory listing for /`), not a preview notice/interstitial.
+    - Plain `POST` with `Content-Type: application/json` (no `X-BoxLite-Skip-Preview-Warning` header): `501` from `SimpleHTTP/0.6 Python/3.12.16` (`Unsupported method ('POST')` from inside the box), confirming JSON POST traffic passes directly to the box without interstitial interception.
+  - **Live `DEPLOY=boxlite` runtime deployment (`signboard-runtime`, kept running):**
+    - Box ID: `wvlfjmrWADrq` (`name="signboard-runtime"`, `status="running"`, `auto_stop=0`, `network.inbound.mode="enabled"`).
+    - Public URL: `https://8801-d-77766c666a6d725741447271.proxy.boxlite.ai` (persisted to `data/state.json` as `RUNTIME_PUBLIC_URL` and `boxlite.runtime_public_url`).
+    - Promoted demo shop `shree-unisex-salon` via `PUT /internal/shops/shree-unisex-salon`:
+      - Plain `GET https://8801-d-77766c666a6d725741447271.proxy.boxlite.ai/s/shree-unisex-salon` -> `200` (17,040 bytes, `SHREE UNISEX SALON` HTML + JSON-LD).
+      - Plain `GET .../s/shree-unisex-salon/.well-known/agent-card.json` -> `200`.
+      - Official `mcp` Python `streamable_http_client` + `ClientSession` against `https://8801-d-77766c666a6d725741447271.proxy.boxlite.ai/s/shree-unisex-salon/mcp`: `initialize` (`protocol_version="2025-06-18"`), `list_tools` (5 tools), `call_tool("list_services")` (14 services), `call_tool("get_price", {"service_id": "haircut-gents-ladies", "variant": "Gents"})` (`₹300`).
+- **Findings from live REST API:**
+  - `POST /api/box/{id}/public/{isPublic}` and `GET /api/box/{id}/ports/{port}/preview-url` return 404 on `api.boxlite.ai`; inbound is set at creation (`POST /v1/boxes` with `network.inbound.mode="enabled"`), and `POST /v1/boxes/{id}/network/tunnel?port={port}` (query param, not JSON body) opens the tunnel and returns `uri`.
+  - `POST /v1/boxes/{id}/exec` returns `{"execution_id": ...}` (not `"id"`), and `GET /v1/boxes/{id}/executions/{exec_id}` returns `status` and `exit_code` (not `stdout`); `boxlite.py` now polls `execution_id` and checks `exit_code == 0` for health probes and uploads.
+- **Verified in unit/integration tests:**
+  - `DEPLOY=boxlite` pipeline wiring (`ensure_hub_box` skip when local, `ensure_runtime_box` with `auto_stop=0`, `RUNTIME_PUBLIC_URL` persisted to `data/state.json`, `PUT /internal/shops/{slug}`, dashboard `boxlite` timeline event, Hub 2s `GET /internal/bookings?status=pending` polling fallback, and `execution_id` / `network/tunnel?port=` REST shapes).
 
 ### 3. Wellknown (`signboard/wellknown.py`, `signboard/check_wellknown.py`)
 - **Verified live (read-only endpoints, no key required):**
@@ -40,5 +54,6 @@
 - **Untested live:** `TWILIO_ACCOUNT_SID` / `TWILIO_AUTH_TOKEN` / `OWNER_WHATSAPP_TO` not configured (`whatsapp.send` operates in mirror-only mode).
 
 ## Test Results
-- `.\.venv\Scripts\python.exe -m pytest -q`: **13 passed** (verified after final edits; covers M1 core/runtime/staging/hub/caller plus M2B Sandcovery, BoxLite, Hub polling fallback, Wellknown submit/claim, and `--wellknown` + `--receipt`).
+- `.\.venv\Scripts\python.exe -m pytest -q`: **14 passed** (verified after final edits; covers M1 core/runtime/staging/hub/caller plus M2B Sandcovery, BoxLite, Hub polling fallback, Wellknown submit/claim, and `--wellknown` + `--receipt`).
 - `.\.venv\Scripts\python.exe -m signboard.demo_e2e`: **passed** (verified after final edits; photo -> reading -> `1` -> rules -> 7/7 local staging -> promoted -> Gemini caller booked -> owner confirmed).
+- `.\.venv\Scripts\python.exe -m signboard.check_boxlite`: **passed** (live BoxLite Cloud box create, detached `http.server 8080`, tunnel open, plain GET 200 & plain JSON POST backend verification, `auto_stop=0`, cleanup).

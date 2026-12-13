@@ -484,3 +484,36 @@ def test_caller_wellknown_filter_and_two_party_receipt(
     finally:
         server.should_exit = True
         thread.join(timeout=3.0)
+
+
+def test_boxlite_rest_shapes_exec_and_tunnel(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("BOXLITE_API_KEY", "blk_live_test_dummy")
+    seen: list[tuple[str, str, dict[str, Any] | None, dict[str, Any] | None]] = []
+
+    def fake_request(
+        method: str,
+        path: str,
+        *,
+        api_key: str,
+        json_body: dict[str, Any] | None = None,
+        params: dict[str, Any] | None = None,
+        timeout: float = 60.0,
+    ) -> Any:
+        seen.append((method, path, json_body, params))
+        if method == "POST" and path == "/v1/boxes/box_123/exec":
+            return {"execution_id": "exec_abc"}
+        if method == "GET" and path == "/v1/boxes/box_123/executions/exec_abc":
+            return {"execution_id": "exec_abc", "status": "completed", "exit_code": 0}
+        if method == "POST" and path == "/v1/boxes/box_123/network/tunnel":
+            return {"uri": "https://8801-d-test.proxy.boxlite.ai", "isPublic": True, "token": None}
+        return {}
+
+    monkeypatch.setattr(boxlite, "_request", fake_request)
+
+    res = boxlite.exec("box_123", "echo ok", wait=True)
+    assert res["execution_id"] == "exec_abc"
+    assert res["exit_code"] == 0
+
+    url = boxlite.public_url("box_123", 8801)
+    assert url == "https://8801-d-test.proxy.boxlite.ai"
+    assert ("POST", "/v1/boxes/box_123/network/tunnel", None, {"port": 8801}) in seen

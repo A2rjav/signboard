@@ -173,10 +173,11 @@ def exec(
         api_key=api_key,
         json_body={"command": command, "args": args},
     )
-    if not wait or not isinstance(started, dict) or not started.get("id"):
+    exec_id = started.get("execution_id") or started.get("id")
+    if not wait or not isinstance(started, dict) or not exec_id:
         return started if isinstance(started, dict) else {"result": started}
 
-    exec_id = str(started["id"])
+    exec_id = str(exec_id)
     deadline = time.monotonic() + timeout_s
     # Doc: docs/vendor/boxlite/llms-full.txt (cloud/data-across-boxes REST example):
     #   GET ${BOXLITE_REST_URL}/v1/boxes/${ID}/executions/${EXEC_ID} -> {"state": "completed", ...}
@@ -216,48 +217,53 @@ def upload_dir(box_id: str, local_dir: Path | str, remote_dir: str) -> dict[str,
 
     b64 = base64.b64encode(buf.getvalue()).decode("ascii")
     tmp_b64 = "/tmp/_signboard_upload.b64"
-    exec(box_id, f"rm -f {shlex.quote(tmp_b64)} && mkdir -p {shlex.quote(remote_dir)}")
+    def _check_exec(res: dict[str, Any], step: str) -> dict[str, Any]:
+        code = res.get("exit_code")
+        if code not in (None, 0):
+            raise BoxliteError(f"BoxLite upload_dir {step} failed with exit_code={code}: {res}")
+        return res
+
+    _check_exec(
+        exec(box_id, f"rm -f {shlex.quote(tmp_b64)} && mkdir -p {shlex.quote(remote_dir)}"),
+        "mkdir",
+    )
 
     chunk_size = 32768
     for i in range(0, len(b64), chunk_size):
         chunk = b64[i : i + chunk_size]
-        exec(box_id, f"printf '%s' {shlex.quote(chunk)} >> {shlex.quote(tmp_b64)}")
+        _check_exec(
+            exec(box_id, f"printf '%s' {shlex.quote(chunk)} >> {shlex.quote(tmp_b64)}"),
+            f"chunk {i // chunk_size + 1}",
+        )
 
-    res = exec(
-        box_id,
-        f"base64 -d {shlex.quote(tmp_b64)} | tar -xz -C {shlex.quote(remote_dir)} "
-        f"&& rm -f {shlex.quote(tmp_b64)}",
+    res = _check_exec(
+        exec(
+            box_id,
+            f"base64 -d {shlex.quote(tmp_b64)} | tar -xz -C {shlex.quote(remote_dir)} "
+            f"&& rm -f {shlex.quote(tmp_b64)}",
+        ),
+        "unpack",
     )
     return {"box_id": box_id, "remote_dir": remote_dir, "bytes": len(buf.getvalue()), "exec": res}
 
 
 def public_url(box_id: str, port: int) -> str:
-    """Expose a running service port on a public BoxLite HTTPS preview URL."""
+    """Open a tunnel on the given port (inbound must be enabled at box creation) and return its public HTTPS URL."""
     api_key = _require_api_key()
 
-    # Doc: docs/vendor/boxlite/cloud.txt ("Make a box public or private"):
-    #   POST /api/box/{boxIdOrName}/public/{isPublic}
-    _request("POST", f"/api/box/{box_id}/public/true", api_key=api_key)
-
-    # Doc: docs/vendor/boxlite/llms-full.txt (cloud/tunnels):
-    #   POST /v1/boxes/{id}/network/tunnel prepares the tunnel for a port.
-    # Assumption: JSON body {"port": port}; ignore error only if preview-url already has tunnel.
-    try:
-        _request(
-            "POST",
-            f"/v1/boxes/{box_id}/network/tunnel",
-            api_key=api_key,
-            json_body={"port": int(port)},
-        )
-    except BoxliteError:
-        pass
-
-    # Doc: docs/vendor/boxlite/cloud.txt ("Get a preview URL for a port"):
-    #   GET /api/box/{boxIdOrName}/ports/{port}/preview-url -> {boxId, url, token}
-    data = _request("GET", f"/api/box/{box_id}/ports/{int(port)}/preview-url", api_key=api_key)
-    if not isinstance(data, dict) or not data.get("url"):
-        raise BoxliteError(f"BoxLite preview-url response missing 'url': {data}")
-    return str(data["url"])
+    # Live BoxLite Cloud REST behavior:
+    #   Inbound is set at box creation (`network.inbound.mode = "enabled"`).
+    #   POST /v1/boxes/{box_id}/network/tunnel?port={port} opens the tunnel and
+    #   returns {"uri": "https://...", "isPublic": true, "token": null}.
+    data = _request(
+        "POST",
+        f"/v1/boxes/{box_id}/network/tunnel",
+        api_key=api_key,
+        params={"port": int(port)},
+    )
+    if not isinstance(data, dict) or not (data.get("uri") or data.get("url")):
+        raise BoxliteError(f"BoxLite network/tunnel response missing 'uri': {data}")
+    return str(data.get("uri") or data.get("url"))
 
 
 def set_auto_stop(box_id: str, minutes: int) -> dict[str, Any]:
@@ -381,14 +387,15 @@ def ensure_runtime_box(
     box = ensure_box("signboard-runtime", image=DEFAULT_IMAGE, auto_stop_minutes=0)
     box_id = _box_id_from(box)
 
-    # Check if uvicorn runtime is already healthy inside this box
+    # Check if uvicorn runtime is already healthy inside this box.
+    # Note: GET /v1/boxes/{id}/executions/{exec_id} returns status + exit_code (not stdout).
     probe = exec(
         box_id,
-        f"python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:{int(port)}/health', timeout=2)\" >/dev/null 2>&1 && echo UP || echo DOWN",
+        f"python3 -c \"import urllib.request; urllib.request.urlopen('http://127.0.0.1:{int(port)}/health', timeout=2)\"",
         timeout_s=30.0,
     )
-    stdout = str(probe.get("stdout") or probe.get("output") or "").strip()
-    if "UP" not in stdout:
+    is_up = probe.get("exit_code") == 0
+    if not is_up:
         with tempfile.TemporaryDirectory(prefix="signboard_boxlite_") as tmpdir:
             stage = Path(tmpdir)
             shutil.copytree(
@@ -399,15 +406,17 @@ def ensure_runtime_box(
             (stage / "requirements.txt").write_text(_runtime_requirements_text(), encoding="utf-8")
             upload_dir(box_id, stage, "/app")
 
-        exec(
+        pip_res = exec(
             box_id,
             "python3 -m pip install -q -r /app/requirements.txt",
             timeout_s=300.0,
         )
+        if pip_res.get("exit_code") not in (None, 0):
+            raise BoxliteError(f"BoxLite pip install failed: {pip_res}")
 
     url = public_url(box_id, port).rstrip("/")
 
-    if "UP" not in stdout:
+    if not is_up:
         env_parts = [
             f"PYTHONPATH={shlex.quote('/app')}",
             f"SIGNBOARD_DATA_DIR={shlex.quote('/app/data')}",
