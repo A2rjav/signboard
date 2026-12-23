@@ -2530,6 +2530,9 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         const wkId = r.wellknownSubmit && r.wellknownSubmit.id ? ` id=${r.wellknownSubmit.id}` : '';
         return wrap('receipt', 'Receipt', `Ed25519 hash <code>${esc((r.hash || '').slice(0, 16))}...</code> requester=${lv.requester} provider=${lv.provider}${esc(wkVer)}${esc(wkId)}`);
       }
+      if (evt.type === 'demo_contact') {
+        return wrap('mcp', 'Demo', esc(evt.detail || `Using demo contact details: ${evt.customer_name} (${evt.customer_phone})`));
+      }
       if (evt.type === 'error') {
         return wrap('error', 'Error', esc(evt.detail || 'Caller run failed'));
       }
@@ -3091,7 +3094,11 @@ def create_hub_app(
             body = {}
 
         need = str(body.get("need") or "").strip() or _default_open_need()
-        customer_name = str(body.get("customer_name") or "Rohan").strip() or "Rohan"
+        raw_name = str(body.get("customer_name") or "").strip()
+        raw_phone = str(body.get("customer_phone") or "").strip()
+        used_demo_contact = (not raw_name) or (not raw_phone)
+        customer_name = raw_name or "Rohan"
+        customer_phone = raw_phone or "+910000000001"
         agent_name = str(body.get("agent_name") or "SignboardCaller").strip() or "SignboardCaller"
         explicit_mcp = str(body.get("mcp_url") or "").strip() or None
 
@@ -3113,13 +3120,12 @@ def create_hub_app(
                 )
             caller_timestamps.append(now_ts)
 
-        # Determine whether Wellknown filters exist or fall back to promoted runtime MCP URL
+        # Determine whether Wellknown filters exist or fall back to runtime's root /mcp connector
         is_boxlite = os.environ.get("DEPLOY", "local").strip().lower() == "boxlite"
         handles, agent_ids, _ = state.get_wellknown_filters() if (is_boxlite or os.environ.get("WELLKNOWN_SUBMIT", "0").strip() == "1") else (set(), set(), {})
         use_wellknown = explicit_mcp is None and bool(handles or agent_ids)
         if not use_wellknown and explicit_mcp is None:
-            promoted_mcp = ((bus.snapshot().get("pipeline") or {}).get("stages") or {}).get("promoted", {}).get("mcp_url")
-            explicit_mcp = promoted_mcp or f"{engine._rt_url()}/s/shree-unisex-salon/mcp"
+            explicit_mcp = f"{engine._rt_url()}/mcp"
 
         loop = asyncio.get_running_loop()
         q: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
@@ -3135,12 +3141,24 @@ def create_hub_app(
 
         def _worker() -> None:
             try:
+                if used_demo_contact:
+                    _on_evt(
+                        {
+                            "type": "demo_contact",
+                            "customer_name": customer_name,
+                            "customer_phone": customer_phone,
+                            "demo_name": not raw_name,
+                            "demo_phone": not raw_phone,
+                            "detail": f"Using demo contact details: {customer_name} ({customer_phone})",
+                        }
+                    )
                 caller_agent.run_caller(
                     need=need,
                     mcp_url=explicit_mcp,
                     use_wellknown=use_wellknown,
                     receipt=True,
                     customer_name=customer_name,
+                    customer_phone=customer_phone,
                     agent_name=agent_name,
                     poll_interval_s=1.5,
                     max_wait_s=90.0,

@@ -80,11 +80,59 @@ def _pick_service(need: str, services: list[dict[str, Any]]) -> tuple[dict[str, 
     return best, variant
 
 
-def _planned_call(need: str, history: list[dict[str, Any]], now: datetime) -> dict[str, Any] | None:
+def _parse_budget(need: str) -> int | None:
+    m = re.search(
+        r"(?:under|below|max|upto|up\s+to|<=?)\s*(?:₹|rs\.?|inr)?\s*(\d+)",
+        need,
+        flags=re.IGNORECASE,
+    )
+    return int(m.group(1)) if m else None
+
+
+def _planned_call(
+    need: str,
+    history: list[dict[str, Any]],
+    now: datetime,
+    *,
+    has_find_shops: bool = False,
+    customer_name: str = "Rohan",
+    customer_phone: str = "+910000000001",
+) -> dict[str, Any] | None:
     """Rule-based next tool call, used only when no LLM is available. Same MCP tools, same order."""
     done = {h["name"]: h for h in history}
+    shop_slug: str | None = None
+    if has_find_shops:
+        if "find_shops" not in done:
+            date, hhmm = _parse_when(need, now)
+            args: dict[str, Any] = {"when": f"{date}T{hhmm}:00+05:30"}
+            if "indiranagar" in need.lower():
+                args["area"] = "Indiranagar"
+            m_svc = re.search(
+                r"\b(haircut|beard|spa|facial|manicure|pedicure|consultation|skin|maths|science)\b",
+                need.lower(),
+            )
+            if m_svc:
+                args["service"] = m_svc.group(1)
+            budget = _parse_budget(need)
+            if budget is not None:
+                args["max_price"] = budget
+            return {"name": "find_shops", "args": args}
+        matches = (done["find_shops"]["out"] or {}).get("matching_shops") or []
+        if not matches:
+            return None
+        shop_slug = str(matches[0].get("slug") or "").strip() or None
+        if not shop_slug:
+            return None
+
+    def _with_slug(base_args: dict[str, Any]) -> dict[str, Any]:
+        if shop_slug:
+            return {"shop_slug": shop_slug, **base_args}
+        return base_args
+
     if "list_services" not in done:
-        return {"name": "list_services", "args": {}}
+        return {"name": "list_services", "args": _with_slug({})}
+    if not shop_slug:
+        shop_slug = str((done["list_services"].get("args") or {}).get("shop_slug") or "").strip() or None
     services = (done["list_services"]["out"] or {}).get("services") or []
     svc, variant = _pick_service(need, services)
     if not svc:
@@ -92,12 +140,12 @@ def _planned_call(need: str, history: list[dict[str, Any]], now: datetime) -> di
     date, hhmm = _parse_when(need, now)
     start = f"{date}T{hhmm}:00+05:30"
     if "get_price" not in done:
-        args = {"service_id": svc["id"], "start": start}
+        args = _with_slug({"service_id": svc["id"], "start": start})
         if variant:
             args["variant"] = variant
         return {"name": "get_price", "args": args}
     if "check_slots" not in done:
-        return {"name": "check_slots", "args": {"service_id": svc["id"], "date": date}}
+        return {"name": "check_slots", "args": _with_slug({"service_id": svc["id"], "date": date})}
     if "request_booking" not in done:
         slots = [s["start"] for s in (done["check_slots"]["out"] or {}).get("slots") or []]
         if slots and start not in slots:
@@ -105,7 +153,14 @@ def _planned_call(need: str, history: list[dict[str, Any]], now: datetime) -> di
             start = (later or slots)[0]
         if not slots:
             return None
-        args = {"service_id": svc["id"], "start": start}
+        args = _with_slug(
+            {
+                "service_id": svc["id"],
+                "start": start,
+                "customer_name": customer_name,
+                "customer_phone": customer_phone,
+            }
+        )
         if variant:
             args["variant"] = variant
         return {"name": "request_booking", "args": args}
@@ -406,9 +461,12 @@ def _issue_two_party_receipt(
     agent_name: str,
     requested_at: str,
     completed_at: str,
+    shop_slug: str | None = None,
 ) -> dict[str, Any]:
     """Create and verify a Wellknown v1 two-party Ed25519 receipt (docs/vendor/wellknown/receipts.md)."""
     slug, origin = _extract_shop_slug_and_origin(mcp_url)
+    if not slug and shop_slug:
+        slug = shop_slug
     shops_by_slug = (state.load_state().get("wellknown") or {}).get("shops") or {}
     if not provider_agent_id and slug and isinstance(shops_by_slug.get(slug), dict):
         provider_agent_id = shops_by_slug[slug].get("agent_id")
@@ -594,6 +652,15 @@ def run_caller(
             },
         )
 
+        has_find_shops = "find_shops" in tool_names
+        needs_shop_slug = any(
+            "shop_slug" in ((t.get("inputSchema") or {}).get("properties") or {})
+            for t in tools
+            if t.get("name") == "get_booking_status"
+        )
+        effective_phone = (customer_phone or "").strip()
+        prompt_phone = effective_phone or "+910000000001"
+
         declarations = [
             types.FunctionDeclaration(
                 name=t["name"],
@@ -604,23 +671,40 @@ def run_caller(
             if t["name"] != "get_booking_status"
         ]
 
-        system_prompt = (
-            f"You are an AI booking assistant acting on behalf of customer '{customer_name}' (agent_name='{agent_name}').\n"
-            f"Current local date & time: {now_str}.\n"
-            f"Customer request: {need}\n\n"
-            "Instructions:\n"
-            "1. First call `list_services` to see exact service IDs, variants, and closed days.\n"
-            "2. Check `get_price` and `check_slots` for the requested time (if the requested day is closed, pick the next open day and note it, or check the requested date cleanly).\n"
-            "3. Ensure the quoted price satisfies any budget constraint in the request.\n"
-            "4. Call `request_booking` once you find a valid matching service, variant, and open slot.\n"
-            "5. Stop calling tools once `request_booking` returns a booking_id (status pending_owner_approval).\n"
-        )
+        if has_find_shops:
+            system_prompt = (
+                f"You are an AI booking assistant acting on behalf of customer '{customer_name}' "
+                f"(customer_phone='{prompt_phone}', agent_name='{agent_name}').\n"
+                f"Current local date & time: {now_str}.\n"
+                f"Customer request: {need}\n\n"
+                "Instructions:\n"
+                "1. First call `find_shops` (with area, service, max_price, and when if applicable) to compare shops and pick a matching `shop_slug`.\n"
+                "2. Call `list_services` (passing `shop_slug`) to confirm exact service IDs, variants, and closed days.\n"
+                "3. Check `get_price` and `check_slots` (passing `shop_slug`) for the requested time (if the requested day is closed, pick the next open day or another matching shop).\n"
+                "4. Ensure the quoted price satisfies any budget constraint in the request.\n"
+                f"5. Call `request_booking` (passing `shop_slug`, `customer_name='{customer_name}'`, `customer_phone='{prompt_phone}'`, `agent_name='{agent_name}'`) once you find a valid matching service, variant, and open slot.\n"
+                "6. Stop calling tools once `request_booking` returns a booking_id (status pending_owner_approval).\n"
+            )
+        else:
+            system_prompt = (
+                f"You are an AI booking assistant acting on behalf of customer '{customer_name}' "
+                f"(customer_phone='{prompt_phone}', agent_name='{agent_name}').\n"
+                f"Current local date & time: {now_str}.\n"
+                f"Customer request: {need}\n\n"
+                "Instructions:\n"
+                "1. First call `list_services` to see exact service IDs, variants, and closed days.\n"
+                "2. Check `get_price` and `check_slots` for the requested time (if the requested day is closed, pick the next open day and note it, or check the requested date cleanly).\n"
+                "3. Ensure the quoted price satisfies any budget constraint in the request.\n"
+                f"4. Call `request_booking` (passing `customer_name='{customer_name}'`, `customer_phone='{prompt_phone}'`, `agent_name='{agent_name}'`) once you find a valid matching service, variant, and open slot.\n"
+                "5. Stop calling tools once `request_booking` returns a booking_id (status pending_owner_approval).\n"
+            )
 
         contents: list[types.Content] = [
             types.Content(role="user", parts=[types.Part.from_text(text=system_prompt)])
         ]
         history_trace: list[dict[str, Any]] = []
         booking_result: dict[str, Any] | None = None
+        booked_shop_slug: str | None = None
         req_id = 10
 
         planner_mode = False
@@ -646,7 +730,14 @@ def run_caller(
                     print(f"[Caller] {note} ({exc})")
                     _emit(event_cb, {"type": "planner_fallback", "message": note})
             if planner_mode:
-                nxt = _planned_call(need, history_trace, datetime.now(IST))
+                nxt = _planned_call(
+                    need,
+                    history_trace,
+                    datetime.now(IST),
+                    has_find_shops=has_find_shops,
+                    customer_name=customer_name,
+                    customer_phone=prompt_phone,
+                )
                 step_data = {"calls": [nxt] if nxt else [], "text": "", "model_content": None}
             calls = step_data.get("calls") or []
             if not calls:
@@ -659,11 +750,19 @@ def run_caller(
             for call in calls:
                 fn_name = call["name"]
                 fn_args = dict(call.get("args") or {})
+                if fn_args.get("shop_slug"):
+                    booked_shop_slug = str(fn_args["shop_slug"]).strip() or booked_shop_slug
                 if fn_name == "request_booking":
-                    fn_args.setdefault("customer_name", customer_name)
-                    if customer_phone:
-                        fn_args.setdefault("customer_phone", customer_phone)
-                    fn_args.setdefault("agent_name", agent_name)
+                    if not str(fn_args.get("customer_name") or "").strip():
+                        fn_args["customer_name"] = customer_name
+                    if effective_phone:
+                        fn_args["customer_phone"] = effective_phone
+                    else:
+                        cur_phone = str(fn_args.get("customer_phone") or "").strip()
+                        if not cur_phone or cur_phone.lower() in ("null", "none"):
+                            fn_args["customer_phone"] = "+910000000001"
+                    if not str(fn_args.get("agent_name") or "").strip():
+                        fn_args["agent_name"] = agent_name
                 print(f"[Caller] -> Tool call: {fn_name}({json.dumps(fn_args, ensure_ascii=False)})")
                 _emit(event_cb, {"type": "tool_call", "name": fn_name, "args": fn_args})
                 req_id += 1
@@ -679,6 +778,8 @@ def run_caller(
 
                 if fn_name == "request_booking" and tool_out.get("booking_id"):
                     booking_result = tool_out
+                    if fn_args.get("shop_slug"):
+                        booked_shop_slug = str(fn_args["shop_slug"]).strip() or booked_shop_slug
 
             if step_data.get("model_content"):
                 contents.append(types.Content.model_validate(step_data["model_content"]))
@@ -707,7 +808,10 @@ def run_caller(
         final_status: dict[str, Any] = booking_result
         while time.monotonic() < deadline:
             req_id += 1
-            st = _call_mcp_tool(client, mcp_url, req_id, "get_booking_status", {"booking_id": booking_id})
+            poll_args: dict[str, Any] = {"booking_id": booking_id}
+            if needs_shop_slug and booked_shop_slug:
+                poll_args["shop_slug"] = booked_shop_slug
+            st = _call_mcp_tool(client, mcp_url, req_id, "get_booking_status", poll_args)
             final_status = st
             status_val = st.get("status")
             print(f"[Caller] Poll get_booking_status({booking_id}) -> {status_val}")
@@ -733,6 +837,7 @@ def run_caller(
                         agent_name=agent_name,
                         requested_at=requested_at,
                         completed_at=completed_at,
+                        shop_slug=booked_shop_slug,
                     )
                     final_status["receipt"] = rcpt
                     _emit(event_cb, {"type": "receipt", "receipt": rcpt})
@@ -752,6 +857,7 @@ def run_caller(
                 agent_name=agent_name,
                 requested_at=requested_at,
                 completed_at=completed_at,
+                shop_slug=booked_shop_slug,
             )
             final_status["receipt"] = rcpt
             _emit(event_cb, {"type": "receipt", "receipt": rcpt})
@@ -766,6 +872,7 @@ def main() -> None:
     parser.add_argument("--wellknown", action="store_true", help="Discover shop via Wellknown")
     parser.add_argument("--receipt", action="store_true", help="Create & verify a Wellknown v1 two-party Ed25519 receipt")
     parser.add_argument("--customer", default="Rohan", help="Customer name")
+    parser.add_argument("--phone", default="+910000000001", help="Customer phone number")
     parser.add_argument("--agent-name", default="SignboardCaller", help="Calling AI assistant name")
     parser.add_argument("--poll-interval", type=float, default=2.0, help="Status poll interval in seconds")
     parser.add_argument("--max-wait", type=float, default=300.0, help="Maximum wait time in seconds")
@@ -777,6 +884,7 @@ def main() -> None:
         use_wellknown=args.wellknown,
         receipt=args.receipt,
         customer_name=args.customer,
+        customer_phone=args.phone,
         agent_name=args.agent_name,
         poll_interval_s=args.poll_interval,
         max_wait_s=args.max_wait,
