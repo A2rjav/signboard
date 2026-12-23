@@ -146,6 +146,9 @@ STRICT REQUIREMENTS:
 """
 
 
+MAX_GENERATION_ATTEMPTS = 3
+
+
 def generate_rules(
     spec: ShopSpec,
     owner_rules_text: str,
@@ -155,13 +158,21 @@ def generate_rules(
     """Generate rules.py source using Gemini and validate it via AST."""
     from signboard import llm
 
-    prompt = _build_rules_prompt(spec=spec, owner_rules_text=owner_rules_text, failures=failures)
-    result = llm.json_call(prompt=prompt, schema=GeneratedRules, fast=fast)
-    code = _strip_code_fences(result.code)
-    violations = validate_rules_ast(code)
-    if violations:
-        raise UnsafeRulesError("; ".join(violations))
-    return code
+    # A generated module that fails the AST check is fed back to the model as a failure.
+    # The changed prompt also changes the cache key, so a bad cached reply cannot be replayed.
+    feedback = list(failures or [])
+    violations: list[str] = []
+    for _attempt in range(MAX_GENERATION_ATTEMPTS):
+        prompt = _build_rules_prompt(
+            spec=spec, owner_rules_text=owner_rules_text, failures=feedback or None
+        )
+        result = llm.json_call(prompt=prompt, schema=GeneratedRules, fast=fast)
+        code = _strip_code_fences(result.code)
+        violations = validate_rules_ast(code)
+        if not violations:
+            return code
+        feedback = feedback + [f"Previous attempt was rejected: {v}" for v in violations]
+    raise UnsafeRulesError("; ".join(violations))
 
 
 def save_rules_version(slug: str, rules_source: str, version: int | None = None) -> Path:
