@@ -49,6 +49,7 @@ def test_sandcovery_pipeline_wiring_and_dashboard_html(
     monkeypatch.setenv("SIGNBOARD_DATA_DIR", str(tmp_path))
     monkeypatch.setenv("SIGNBOARD_SHOPS_DIR", str(tmp_path / "shops"))
     monkeypatch.setenv("STAGING", "sandcovery")
+    monkeypatch.setenv("READBACK_ENABLED", "0")
     monkeypatch.setattr(rules_gen, "generate_rules", lambda *a, **kw: SAMPLE_RULES_SOURCE)
 
     called: dict[str, Any] = {}

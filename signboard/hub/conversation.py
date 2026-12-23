@@ -18,10 +18,98 @@ from signboard import extract, readback, state
 from signboard.config import PROJECT_ROOT, get_settings
 from signboard.hub import pipeline, whatsapp
 from signboard.hub.whatsapp import HubEventBus
-from signboard.models import ReadbackReport, ShopSpec, StagingReport
+from signboard.models import ReadbackDisagreement, ReadbackReport, ShopSpec, StagingReport
 
 logger = logging.getLogger(__name__)
 IST = timezone(timedelta(hours=5, minutes=30))
+
+_UNUSABLE_REPLY_WORDS = {
+    "0",
+    "skip",
+    "pass",
+    "later",
+    "ignore",
+    "idk",
+    "i don't know",
+    "dont know",
+    "n/a",
+    "na",
+    "none",
+    "nothing",
+    "nil",
+    "?",
+}
+
+
+def _is_pricing_disagreement(d: ReadbackDisagreement) -> bool:
+    hay = f"{d.question} {d.reason}".lower()
+    if re.search(r"\bopen\b|\bclosed\b|\bbook at\b|\bchairs?\b|\bslots?\b", hay):
+        return False
+    return bool(re.search(r"₹|price|mismatch|surcharge|how much|rs\.?|inr", hay))
+
+
+def _is_unusable_answer(val: str, *, is_pricing: bool = False) -> bool:
+    v = (val or "").strip()
+    low = v.lower()
+    if not v or low in _UNUSABLE_REPLY_WORDS or not re.search(r"[a-z0-9]", low):
+        return True
+    if is_pricing and low in {"ok", "yes", "yeah", "yep", "confirm", "sure", "fine"}:
+        return True
+    return False
+
+
+def parse_numbered_answers(
+    text: str,
+    total: int,
+    *,
+    disagreements: list[ReadbackDisagreement] | None = None,
+) -> tuple[dict[int, str], list[int]]:
+    """Parse owner replies to 1..N numbered questions; returns ({1-based idx: answer}, remaining_indices)."""
+    stripped = (text or "").strip()
+    if total <= 0:
+        return {}, []
+    if not stripped:
+        return {}, list(range(1, total + 1))
+
+    def _is_pricing(idx: int) -> bool:
+        if disagreements and 1 <= idx <= len(disagreements):
+            return _is_pricing_disagreement(disagreements[idx - 1])
+        return False
+
+    # Check globally unusable reply first
+    if _is_unusable_answer(stripped, is_pricing=(total == 1 and _is_pricing(1))):
+        return {}, list(range(1, total + 1))
+
+    # Match explicit numbered markers like '1=300', '2=500' or line-start '1) ...', '2: ...'
+    eq_matches = list(re.finditer(r"(?:^|[\s,;])(\d+)\s*=\s*", stripped))
+    line_matches = list(re.finditer(r"(?:^|\n)\s*(\d+)\s*(?:\)|:|\.)\s*", stripped))
+    matches = eq_matches if eq_matches else line_matches
+
+    if matches:
+        answered: dict[int, str] = {}
+        for i, m in enumerate(matches):
+            idx = int(m.group(1))
+            start = m.end()
+            end = matches[i + 1].start() if i + 1 < len(matches) else len(stripped)
+            val = stripped[start:end].strip().rstrip(",;").strip()
+            if 1 <= idx <= total and not _is_unusable_answer(val, is_pricing=_is_pricing(idx)):
+                answered[idx] = val
+        remaining = [i for i in range(1, total + 1) if i not in answered]
+        return answered, remaining
+
+    if total == 1:
+        return {1: stripped}, []
+
+    parts = [p.strip() for p in re.split(r"[\n;]+", stripped) if p.strip()]
+    if len(parts) == total:
+        answered = {}
+        for idx, part in enumerate(parts, start=1):
+            if not _is_unusable_answer(part, is_pricing=_is_pricing(idx)):
+                answered[idx] = part
+        remaining = [i for i in range(1, total + 1) if i not in answered]
+        return answered, remaining
+
+    return {}, list(range(1, total + 1))
 
 
 def _is_local_url(url: str) -> bool:
@@ -94,6 +182,7 @@ class OwnerSession:
     live_url: str | None = None
     runtime_url: str | None = None
     pending_questions: list[str] = field(default_factory=list)
+    pending_readback: list[ReadbackDisagreement] = field(default_factory=list)
 
 
 class ConversationEngine:
@@ -250,10 +339,11 @@ class ConversationEngine:
         assert sess.spec is not None
         today = datetime.now(IST).date().isoformat()
         updates: dict[str, Any] = {"approved_by_owner_on": today}
-        if not sess.spec.verification_label:
-            updates["verification_label"] = (
-                "Demo owner (team member)" if sess.spec.is_demo else f"Approved by owner on {today}"
-            )
+        if sess.spec.is_demo:
+            if not sess.spec.verification_label:
+                updates["verification_label"] = "Demo owner (team member)"
+        else:
+            updates["verification_label"] = f"Approved by owner on {today}"
         if rb is not None:
             updates["checked_count"] = rb.checked_count
             updates["checked_total"] = rb.checked_total
@@ -269,7 +359,7 @@ class ConversationEngine:
                 owner_rules_text=sess.owner_rules_text,
                 open_questions=sess.open_questions,
             )
-        if os.environ.get("READBACK_ENABLED", "0").strip() == "1":
+        if get_settings().readback_enabled:
             rules_files = sorted(get_settings().shop_dir(sess.spec.slug).glob("rules_v*.py"))
             rpath = rules_files[-1] if rules_files else None
             return readback.run_readback_test(
@@ -528,7 +618,7 @@ class ConversationEngine:
                 replies.append(
                     self._reply(
                         owner_id,
-                        f"Quick questions before going live:\n{q_lines}\nReply with your answers, or 0 to skip.",
+                        f"Quick questions before going live:\n{q_lines}\nReply with your answers.",
                     )
                 )
                 return {"state": sess.state, "replies": replies}
@@ -539,6 +629,7 @@ class ConversationEngine:
                 self.bus.update_pipeline("readback", rb.model_dump())
                 if rb.disagreements:
                     sess.state = "answering_readback"
+                    sess.pending_readback = list(rb.disagreements)
                     replies.append(self._reply(owner_id, readback.format_disagreements_message(rb)))
                     return {"state": sess.state, "replies": replies}
                 self._stamp_approval(sess, rb)
@@ -548,45 +639,98 @@ class ConversationEngine:
 
         if sess.state == "answering_readback":
             assert sess.spec is not None
-            if clean_text not in ("0", "skip"):
-                combined_rules = (
-                    f"{sess.owner_rules_text}\nOwner read-back clarification: {clean_text}".strip()
-                    if sess.owner_rules_text
-                    else clean_text
+            pending_rb = list(sess.pending_readback) or (
+                list(sess.last_readback.disagreements) if sess.last_readback else []
+            )
+            if pending_rb:
+                answered, remaining_idxs = parse_numbered_answers(
+                    clean_text,
+                    len(pending_rb),
+                    disagreements=pending_rb,
                 )
-                sess.owner_rules_text = combined_rules
-                sess.spec = sess.spec.model_copy(update={"owner_rules_text": combined_rules})
-                # Clear open questions once the owner answers them
-                sess.open_questions = []
-                rules_source, report = pipeline.run_rules_and_staging(
-                    sess.spec,
-                    combined_rules,
-                    bus=self.bus,
-                    staging_fn=self._staging_fn,
-                )
-                sess.rules_source = rules_source
-                sess.last_report = report
-                if report.failures:
-                    err_lines = "\n".join(f"- {f}" for f in report.failures[:5])
-                    replies.append(
-                        self._reply(
-                            owner_id,
-                            f"Staging found issues after your clarification:\n{err_lines}\nPlease reply again to fix.",
+                if not answered or remaining_idxs:
+                    if answered:
+                        qa_notes = [
+                            f"{pending_rb[idx - 1].question} -> {answered[idx]}"
+                            for idx in sorted(answered)
+                        ]
+                        clarification = "; ".join(qa_notes)
+                        combined_rules = (
+                            f"{sess.owner_rules_text}\nOwner read-back clarification: {clarification}".strip()
+                            if sess.owner_rules_text
+                            else clarification
                         )
+                        sess.owner_rules_text = combined_rules
+                        sess.spec = sess.spec.model_copy(update={"owner_rules_text": combined_rules})
+                        sess.pending_readback = [pending_rb[idx - 1] for idx in remaining_idxs]
+                    else:
+                        sess.pending_readback = pending_rb
+
+                    rem_report = ReadbackReport(
+                        disagreements=list(sess.pending_readback),
+                        checked_count=sess.last_readback.checked_count if sess.last_readback else 0,
+                        checked_total=sess.last_readback.checked_total if sess.last_readback else len(sess.pending_readback),
+                        passed=False,
+                    )
+                    prefix = (
+                        "Please answer every remaining numbered question (cannot skip):\n"
+                        if not answered
+                        else "Thanks! Please answer the remaining question(s):\n"
+                    )
+                    replies.append(
+                        self._reply(owner_id, prefix + readback.format_disagreements_message(rem_report))
                     )
                     return {"state": sess.state, "replies": replies}
-                rb = self._run_readback_if_configured(sess)
-                if rb is not None:
-                    sess.last_readback = rb
-                    self.bus.update_pipeline("readback", rb.model_dump())
-                    if rb.disagreements:
-                        replies.append(self._reply(owner_id, readback.format_disagreements_message(rb)))
-                        return {"state": sess.state, "replies": replies}
-                    self._stamp_approval(sess, rb)
+
+                qa_notes = [
+                    f"{pending_rb[idx - 1].question} -> {answered[idx]}"
+                    for idx in sorted(answered)
+                ]
+                clarification_text = "; ".join(qa_notes) if len(pending_rb) > 1 or re.search(r"^\s*1\s*=", clean_text) else clean_text
             else:
-                report = sess.last_report
-                assert report is not None
-                self._stamp_approval(sess, sess.last_readback)
+                if _is_unusable_answer(clean_text):
+                    replies.append(
+                        self._reply(owner_id, "Please provide a clear answer to settle the read-back check.")
+                    )
+                    return {"state": sess.state, "replies": replies}
+                clarification_text = clean_text
+
+            sess.pending_readback = []
+            combined_rules = (
+                f"{sess.owner_rules_text}\nOwner read-back clarification: {clarification_text}".strip()
+                if sess.owner_rules_text
+                else clarification_text
+            )
+            sess.owner_rules_text = combined_rules
+            sess.spec = sess.spec.model_copy(update={"owner_rules_text": combined_rules})
+            # Clear open questions once the owner answers them
+            sess.open_questions = []
+            rules_source, report = pipeline.run_rules_and_staging(
+                sess.spec,
+                combined_rules,
+                bus=self.bus,
+                staging_fn=self._staging_fn,
+            )
+            sess.rules_source = rules_source
+            sess.last_report = report
+            if report.failures:
+                err_lines = "\n".join(f"- {f}" for f in report.failures[:5])
+                replies.append(
+                    self._reply(
+                        owner_id,
+                        f"Staging found issues after your clarification:\n{err_lines}\nPlease reply again to fix.",
+                    )
+                )
+                return {"state": sess.state, "replies": replies}
+            rb = self._run_readback_if_configured(sess)
+            if rb is not None:
+                sess.last_readback = rb
+                self.bus.update_pipeline("readback", rb.model_dump())
+                if rb.disagreements:
+                    sess.pending_readback = list(rb.disagreements)
+                    replies.append(self._reply(owner_id, readback.format_disagreements_message(rb)))
+                    return {"state": sess.state, "replies": replies}
+                self._stamp_approval(sess, rb)
 
             assert sess.last_report is not None
             replies.extend(self._finalize_and_go_live(sess, sess.last_report))
@@ -594,16 +738,48 @@ class ConversationEngine:
 
         if sess.state == "answering_questions":
             assert sess.spec is not None
-            if clean_text in ("0", "skip"):
-                report = sess.last_report
-                assert report is not None
-                replies.extend(self._finalize_and_go_live(sess, report))
-                return {"state": sess.state, "replies": replies}
+            pending_qs = list(sess.pending_questions)
+            if pending_qs:
+                answered, remaining_idxs = parse_numbered_answers(clean_text, len(pending_qs))
+                if not answered or remaining_idxs:
+                    if answered:
+                        qa_text = "; ".join(
+                            f"{pending_qs[idx - 1]} -> {answered[idx]}"
+                            for idx in sorted(answered)
+                        )
+                        combined_rules = (
+                            f"{sess.owner_rules_text}\nOwner answers: {qa_text}".strip()
+                            if sess.owner_rules_text
+                            else qa_text
+                        )
+                        sess.owner_rules_text = combined_rules
+                        sess.spec = sess.spec.model_copy(update={"owner_rules_text": combined_rules})
+                        sess.pending_questions = [pending_qs[idx - 1] for idx in remaining_idxs]
+                    q_lines = "\n".join(
+                        f"{i}) {q}" for i, q in enumerate(sess.pending_questions, start=1)
+                    )
+                    msg_prefix = (
+                        "Please answer every remaining question (cannot skip):\n"
+                        if not answered
+                        else "Thanks! Please answer the remaining question(s):\n"
+                    )
+                    replies.append(self._reply(owner_id, f"{msg_prefix}{q_lines}"))
+                    return {"state": sess.state, "replies": replies}
 
+                qa_text = "; ".join(
+                    f"{pending_qs[idx - 1]} -> {answered[idx]}" for idx in sorted(answered)
+                )
+            else:
+                if _is_unusable_answer(clean_text):
+                    replies.append(self._reply(owner_id, "Please reply with your answer to continue."))
+                    return {"state": sess.state, "replies": replies}
+                qa_text = clean_text
+
+            sess.pending_questions = []
             combined_rules = (
-                f"{sess.owner_rules_text}\nOwner answers: {clean_text}".strip()
+                f"{sess.owner_rules_text}\nOwner answers: {qa_text}".strip()
                 if sess.owner_rules_text
-                else clean_text
+                else qa_text
             )
             sess.owner_rules_text = combined_rules
             sess.spec = sess.spec.model_copy(update={"owner_rules_text": combined_rules})
@@ -620,10 +796,21 @@ class ConversationEngine:
                 replies.append(
                     self._reply(
                         owner_id,
-                        f"Staging still found issues:\n{err_lines}\nReply with updated rules or 0 to skip.",
+                        f"Staging still found issues:\n{err_lines}\nReply with updated rules to fix.",
                     )
                 )
                 return {"state": sess.state, "replies": replies}
+
+            rb = self._run_readback_if_configured(sess)
+            if rb is not None:
+                sess.last_readback = rb
+                self.bus.update_pipeline("readback", rb.model_dump())
+                if rb.disagreements:
+                    sess.state = "answering_readback"
+                    sess.pending_readback = list(rb.disagreements)
+                    replies.append(self._reply(owner_id, readback.format_disagreements_message(rb)))
+                    return {"state": sess.state, "replies": replies}
+                self._stamp_approval(sess, rb)
 
             replies.extend(self._finalize_and_go_live(sess, report))
             return {"state": sess.state, "replies": replies}
@@ -658,29 +845,54 @@ class ConversationEngine:
                 if label is None:
                     replies.append(self._reply(owner_id, f"Could not find service matching '{query}'."))
                     return {"state": sess.state, "replies": replies}
-                sess.spec = new_spec
+                new_spec = new_spec.model_copy(
+                    update={
+                        "approved_by_owner_on": None,
+                        "checked_count": 0,
+                        "checked_total": 0,
+                    }
+                )
                 rules_source, report = pipeline.run_rules_and_staging(
-                    sess.spec,
+                    new_spec,
                     sess.owner_rules_text,
                     bus=self.bus,
                     staging_fn=self._staging_fn,
                 )
-                sess.rules_source = rules_source
-                sess.last_report = report
                 if report.failures:
                     replies.append(
                         self._reply(owner_id, f"Price update failed staging: {'; '.join(report.failures[:3])}")
                     )
                     return {"state": sess.state, "replies": replies}
-                pipeline.promote_to_runtime(
+                sess.spec = new_spec
+                sess.rules_source = rules_source
+                sess.last_report = report
+                rb = self._run_readback_if_configured(sess)
+                if rb is not None:
+                    sess.last_readback = rb
+                    self.bus.update_pipeline("readback", rb.model_dump())
+                    if rb.disagreements:
+                        sess.state = "answering_readback"
+                        sess.pending_readback = list(rb.disagreements)
+                        replies.append(self._reply(owner_id, readback.format_disagreements_message(rb)))
+                        return {"state": sess.state, "replies": replies}
+                    self._stamp_approval(sess, rb)
+                else:
+                    self._stamp_approval(sess, None)
+                promoted = pipeline.promote_to_runtime(
                     sess.spec,
                     sess.rules_source,
                     runtime_url=sess.runtime_url or self._rt_url(),
                     runtime_token=self._rt_token(),
                     bus=self.bus,
                 )
+                if not promoted.get("ok"):
+                    err = promoted.get("error") or "Deployment failed"
+                    replies.append(self._reply(owner_id, f"Could not re-publish shop runtime: {err}"))
+                    return {"state": sess.state, "replies": replies}
+                checked_note = sess.spec.checked_summary()
+                suffix = f" ({checked_note})" if checked_note else ""
                 replies.append(
-                    self._reply(owner_id, f"Updated {label} to ₹{amount} and re-published live ✅")
+                    self._reply(owner_id, f"Updated {label} to ₹{amount} and re-published live ✅{suffix}")
                 )
                 return {"state": sess.state, "replies": replies}
 

@@ -7,9 +7,9 @@ from pathlib import Path
 import pytest
 from fastapi.testclient import TestClient
 
-from signboard import extract, rules_gen
+from signboard import extract, readback, rules_gen
 from signboard.hub.app import create_hub_app
-from signboard.models import CheckResult, ShopSpec, StagingReport
+from signboard.models import CheckResult, ReadbackAnswer, ReadbackQuestion, ShopSpec, StagingReport
 from signboard.runtime.app import create_runtime_app
 from tests.conftest import SAMPLE_RULES_SOURCE
 
@@ -71,10 +71,19 @@ def test_hub_onboarding_and_booking_flow(
             demand_gaps=["bridal"],
         )
 
+    rb_calls = {"n": 0}
+
+    def fake_readback(spec, **kw):
+        rb_calls["n"] += 1
+        q = ReadbackQuestion(id="q1", question="Haircut Gents price?", service_id="haircut", variant="Gents", category="pricing")
+        ans = ReadbackAnswer(question_id="q1", answer="₹300", price_inr=300, available=True)
+        return readback.compare_readback_answers([q], [ans], [ans])
+
     hub_app = create_hub_app(
         runtime_url="http://127.0.0.1:8801",
         runtime_token="hub-test-tok",
         staging_fn=fake_staging,
+        readback_fn=fake_readback,
     )
     hub_client = TestClient(hub_app)
 
@@ -115,11 +124,13 @@ def test_hub_onboarding_and_booking_flow(
     assert r4.json()["state"] == "answering_questions"
     assert "Is bridal makeup available" in r4.json()["replies"][0]
 
-    # 5. Answer question -> goes live
+    # 5. Answer question -> runs read-back -> goes live
     r5 = hub_client.post("/api/mirror/send", data={"owner_id": "owner1", "text": "Bridal by appointment only"})
     assert r5.status_code == 200
+    assert rb_calls["n"] == 1
     assert r5.json()["state"] == "live"
     assert "You're live" in r5.json()["replies"][0]
+    assert "1/1 checked, approved by owner on" in r5.json()["replies"][0]
 
     # 6. Create booking in runtime & simulate runtime-event to hub
     from datetime import datetime, timedelta

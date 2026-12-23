@@ -23,6 +23,7 @@ import pytest
 from fastapi.testclient import TestClient
 
 from signboard import extract, readback, reset_demo, rules_gen
+from signboard.config import get_settings
 from signboard.demo_shops import get_demo_shop_bundles
 from signboard.hub import conversation as conv_mod
 from signboard.hub import pipeline as pipe_mod
@@ -450,3 +451,128 @@ def test_eval_cards_scoring_logic() -> None:
     md = mod.render_markdown_table(summary)
     assert "card_01" in md
     assert "Saturday evening surcharge missed" in md
+
+
+def test_readback_default_on_no_skip_and_all_paths_gated(
+    tmp_path: Path,
+    sample_spec: ShopSpec,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("READBACK_ENABLED", raising=False)
+    assert get_settings().readback_enabled is True
+    monkeypatch.setenv("READBACK_ENABLED", "0")
+    assert get_settings().readback_enabled is False
+    monkeypatch.delenv("READBACK_ENABLED", raising=False)
+
+    monkeypatch.setenv("SIGNBOARD_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SIGNBOARD_SHOPS_DIR", str(tmp_path / "shops"))
+    monkeypatch.setenv("RUNTIME_TOKEN", "rb1-tok")
+
+    rt_app = create_runtime_app(db_path=tmp_path / "rt.db", shops_dir=tmp_path / "rt_shops")
+    rt_client = TestClient(rt_app)
+    monkeypatch.setattr(
+        pipe_mod.httpx,
+        "put",
+        lambda url, **kw: rt_client.put(url.replace("http://127.0.0.1:8801", ""), **kw),
+    )
+    monkeypatch.setattr(extract, "extract_shop_spec", lambda _img: sample_spec)
+    monkeypatch.setattr(rules_gen, "generate_rules", lambda *a, **kw: SAMPLE_RULES_SOURCE)
+
+    qs = [
+        ReadbackQuestion(id="q1", question="What is Haircut (Gents)?", service_id="haircut", variant="Gents", category="pricing"),
+        ReadbackQuestion(id="q2", question="What is Beard Trim?", service_id="beard-trim", category="pricing"),
+    ]
+    raw_ans = [
+        ReadbackAnswer(question_id="q1", answer="₹300", price_inr=300, available=True, source="raw"),
+        ReadbackAnswer(question_id="q2", answer="₹150", price_inr=150, available=True, source="raw"),
+    ]
+    pub_bad = [
+        ReadbackAnswer(question_id="q1", answer="₹800", price_inr=800, available=True, source="published"),
+        ReadbackAnswer(question_id="q2", answer="₹250", price_inr=250, available=True, source="published"),
+    ]
+    rep_two_bad = readback.compare_readback_answers(qs, raw_ans, pub_bad)
+    rep_all_ok = readback.compare_readback_answers(qs, raw_ans, raw_ans)
+
+    rb_calls = {"n": 0}
+
+    def fake_readback(spec, **kw):
+        rb_calls["n"] += 1
+        # Call 1 (after staging question) and Call 3 (after price update) disagree; Call 2 and Call 4 pass
+        if rb_calls["n"] in (1, 3):
+            return rep_two_bad
+        return rep_all_ok
+
+    hub_app = create_hub_app(
+        runtime_url="http://127.0.0.1:8801",
+        runtime_token="rb1-tok",
+        staging_fn=lambda _s, _r: StagingReport(
+            provider="local",
+            checks=[CheckResult(name="exact_service_quotes", passed=True, detail="ok")],
+            failures=[],
+            owner_questions=["Is bridal makeup available?", "Is parking free?"],
+        ),
+        readback_fn=fake_readback,
+    )
+    hub_client = TestClient(hub_app)
+
+    hub_client.post(
+        "/api/mirror/send",
+        data={"owner_id": "owner-noskip", "text": ""},
+        files={"file": ("card.png", b"img", "image/png")},
+    )
+    hub_client.post("/api/mirror/send", data={"owner_id": "owner-noskip", "text": "1"})
+    r_rules = hub_client.post("/api/mirror/send", data={"owner_id": "owner-noskip", "text": "Tuesday closed"})
+    assert r_rules.json()["state"] == "answering_questions"
+
+    # Cannot skip staging questions with "0" or "skip"
+    for bad in ("0", "skip", "?"):
+        r_bad = hub_client.post("/api/mirror/send", data={"owner_id": "owner-noskip", "text": bad})
+        assert r_bad.json()["state"] == "answering_questions"
+        assert "Is bridal makeup available?" in r_bad.json()["replies"][0]
+        assert "Is parking free?" in r_bad.json()["replies"][0]
+
+    # Partial answer leaves remaining question 2
+    r_part = hub_client.post("/api/mirror/send", data={"owner_id": "owner-noskip", "text": "1=By appointment"})
+    assert r_part.json()["state"] == "answering_questions"
+    assert "Is parking free?" in r_part.json()["replies"][0]
+    assert "Is bridal makeup available?" not in r_part.json()["replies"][0]
+
+    # Answering remaining question triggers read-back (not live yet because read-back has 2 disagreements)
+    r_q2 = hub_client.post("/api/mirror/send", data={"owner_id": "owner-noskip", "text": "Yes, free parking"})
+    assert rb_calls["n"] == 1
+    assert r_q2.json()["state"] == "answering_readback"
+    assert "1) What is Haircut (Gents)?" in r_q2.json()["replies"][0]
+    assert "2) What is Beard Trim?" in r_q2.json()["replies"][0]
+
+    # Cannot skip read-back with "0" or "skip" or "ok"
+    for bad in ("0", "skip", "ok"):
+        r_bad_rb = hub_client.post("/api/mirror/send", data={"owner_id": "owner-noskip", "text": bad})
+        assert r_bad_rb.json()["state"] == "answering_readback"
+        assert "1) What is Haircut (Gents)?" in r_bad_rb.json()["replies"][0]
+
+    # Partial answer "1=300" re-sends remaining question #2 without calling read-back yet
+    r_rb1 = hub_client.post("/api/mirror/send", data={"owner_id": "owner-noskip", "text": "1=300"})
+    assert r_rb1.json()["state"] == "answering_readback"
+    assert rb_calls["n"] == 1
+    assert "What is Beard Trim?" in r_rb1.json()["replies"][0]
+    assert "What is Haircut (Gents)?" not in r_rb1.json()["replies"][0]
+
+    # Answering remaining question settles read-back and goes live
+    r_rb2 = hub_client.post("/api/mirror/send", data={"owner_id": "owner-noskip", "text": "150"})
+    assert rb_calls["n"] == 2
+    assert r_rb2.json()["state"] == "live"
+    assert "2/2 checked, approved by owner on" in r_rb2.json()["replies"][0]
+
+    # Price update in live state runs readback before re-publishing
+    r_price = hub_client.post("/api/mirror/send", data={"owner_id": "owner-noskip", "text": "price haircut 350"})
+    assert rb_calls["n"] == 3
+    assert r_price.json()["state"] == "answering_readback"
+    # Runtime still has old price until settled
+    rt_card_before = rt_client.get("/s/shree-salon/.well-known/agent-card.json").json()
+    assert rt_card_before["signboardProvenance"]["checkedCount"] == 2
+
+    # Settle both items -> re-publishes live
+    r_settle = hub_client.post("/api/mirror/send", data={"owner_id": "owner-noskip", "text": "1=350, 2=150"})
+    assert rb_calls["n"] == 4
+    assert r_settle.json()["state"] == "live"
+    assert "2/2 checked, approved by owner on" in r_settle.json()["replies"][0]
