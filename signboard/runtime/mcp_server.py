@@ -434,6 +434,105 @@ def _find_service(spec: ShopSpec, service_id: str):
     return None
 
 
+def _parse_hhmm_tuple(value: str | None) -> tuple[int, int] | None:
+    m = re.match(r"^(\d{1,2}):(\d{2})$", (value or "").strip())
+    if not m:
+        return None
+    h, mn = int(m.group(1)), int(m.group(2))
+    if 0 <= h <= 23 and 0 <= mn < 60:
+        return h, mn
+    return None
+
+
+def _is_hours_blocker_reason(reason: str | None) -> bool:
+    low = (reason or "").lower()
+    return bool(
+        re.search(
+            r"\b(?:hours|operating|close|closing|closed|outside|open|duration|extends|past|beyond|latest|last booking|before opening|break)\b",
+            low,
+        )
+    )
+
+
+def _overlaps_spec_break(spec: ShopSpec, start_dt: datetime, duration_min: int) -> bool:
+    end_dt = start_dt + timedelta(minutes=duration_min)
+    for brk in spec.hours.breaks:
+        s_hm = _parse_hhmm_tuple(brk.start)
+        e_hm = _parse_hhmm_tuple(brk.end)
+        if s_hm is None or e_hm is None:
+            continue
+        b_start = start_dt.replace(hour=s_hm[0], minute=s_hm[1], second=0, microsecond=0)
+        b_end = start_dt.replace(hour=e_hm[0], minute=e_hm[1], second=0, microsecond=0)
+        if start_dt < b_end and end_dt > b_start:
+            return True
+    return False
+
+
+def check_booking_hours(
+    spec: ShopSpec,
+    rules_path: str | Any,
+    start_dt: datetime,
+    duration_min: int,
+) -> dict[str, Any]:
+    """Check open/latest-booking bounds and rules.py is_open; latest_booking is inclusive and wins over duration."""
+    lb_hm = _parse_hhmm_tuple(spec.hours.latest_booking)
+    if lb_hm is not None:
+        lb_dt = start_dt.replace(hour=lb_hm[0], minute=lb_hm[1], second=0, microsecond=0)
+        if start_dt > lb_dt:
+            return {
+                "ok": False,
+                "reason": f"After latest booking time ({spec.hours.latest_booking})",
+                "bypassed_rules_hours": False,
+            }
+
+    open_check = rules_worker.is_open(rules_path, start_dt.isoformat(), duration_min)
+    if open_check.get("ok"):
+        return {"ok": True, "reason": None, "bypassed_rules_hours": False}
+
+    if lb_hm is not None:
+        open_hm = _parse_hhmm_tuple(spec.hours.open) or (10, 0)
+        open_dt = start_dt.replace(hour=open_hm[0], minute=open_hm[1], second=0, microsecond=0)
+        lb_dt = start_dt.replace(hour=lb_hm[0], minute=lb_hm[1], second=0, microsecond=0)
+        if (
+            open_dt <= start_dt <= lb_dt
+            and start_dt.weekday() not in spec.hours.closed_days
+            and not _overlaps_spec_break(spec, start_dt, duration_min)
+            and _is_hours_blocker_reason(open_check.get("reason"))
+        ):
+            return {"ok": True, "reason": None, "bypassed_rules_hours": True}
+
+    return {
+        "ok": False,
+        "reason": open_check.get("reason") or "Shop is closed at requested time",
+        "bypassed_rules_hours": False,
+    }
+
+
+def _quote_with_latest_booking_fallback(
+    spec: ShopSpec,
+    rules_path: str | Any,
+    svc: Service,
+    variant: str | None,
+    start_dt: datetime,
+    extras: list[str],
+    *,
+    bypassed_rules_hours: bool,
+) -> dict[str, Any]:
+    res = rules_worker.quote(rules_path, svc.id, variant, start_dt.isoformat(), extras)
+    if res.get("ok") or not bypassed_rules_hours or not _is_hours_blocker_reason(res.get("reason")):
+        return res
+    open_hm = _parse_hhmm_tuple(spec.hours.open) or (10, 0)
+    close_hm = _parse_hhmm_tuple(spec.hours.close) or (20, 0)
+    open_dt = start_dt.replace(hour=open_hm[0], minute=open_hm[1], second=0, microsecond=0)
+    close_dt = start_dt.replace(hour=close_hm[0], minute=close_hm[1], second=0, microsecond=0)
+    probe_dt = min(start_dt, close_dt - timedelta(minutes=svc.duration_min))
+    if probe_dt >= open_dt:
+        probe_res = rules_worker.quote(rules_path, svc.id, variant, probe_dt.isoformat(), extras)
+        if probe_res.get("ok"):
+            return probe_res
+    return res
+
+
 def quote_service_booking(
     spec: ShopSpec,
     rules_path: str | Any,
@@ -455,6 +554,7 @@ def quote_service_booking(
             "reason": f"Unknown service '{service_id}'",
         }
 
+    bypassed_rules_hours = False
     if when_iso:
         try:
             start_dt = parse_iso_ist(str(when_iso))
@@ -474,7 +574,7 @@ def quote_service_booking(
                 "breakdown": [],
                 "reason": "Start time is in the past",
             }
-        open_check = rules_worker.is_open(rules_path, start_dt.isoformat(), svc.duration_min)
+        open_check = check_booking_hours(spec, rules_path, start_dt, svc.duration_min)
         if not open_check.get("ok"):
             return {
                 "ok": False,
@@ -483,11 +583,19 @@ def quote_service_booking(
                 "breakdown": [],
                 "reason": open_check.get("reason") or "Shop is closed at requested time",
             }
-        start_iso = start_dt.isoformat()
+        bypassed_rules_hours = bool(open_check.get("bypassed_rules_hours"))
+        res = _quote_with_latest_booking_fallback(
+            spec,
+            rules_path,
+            svc,
+            variant,
+            start_dt,
+            extras or [],
+            bypassed_rules_hours=bypassed_rules_hours,
+        )
     else:
         start_iso = _default_open_start_iso(spec)
-
-    res = rules_worker.quote(rules_path, svc.id, variant, start_iso, extras or [])
+        res = rules_worker.quote(rules_path, svc.id, variant, start_iso, extras or [])
     if not res.get("ok") or res.get("price_inr") is None:
         return {
             "ok": False,
@@ -672,14 +780,22 @@ def _execute_tool(
         if start_dt <= now_ist():
             return {"status": "error", "message": "Cannot request a booking in the past"}
 
-        open_res = rules_worker.is_open(rules_path, start_dt.isoformat(), svc.duration_min)
+        open_res = check_booking_hours(spec, rules_path, start_dt, svc.duration_min)
         if not open_res.get("ok"):
             return {
                 "status": "closed",
                 "message": open_res.get("reason") or "Shop is closed at requested time",
             }
 
-        quote_res = rules_worker.quote(rules_path, svc.id, variant, start_dt.isoformat(), [])
+        quote_res = _quote_with_latest_booking_fallback(
+            spec,
+            rules_path,
+            svc,
+            variant,
+            start_dt,
+            [],
+            bypassed_rules_hours=bool(open_res.get("bypassed_rules_hours")),
+        )
         if not quote_res.get("ok") or not quote_res.get("price_inr"):
             return {
                 "status": "error",

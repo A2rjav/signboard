@@ -16,7 +16,12 @@ from signboard.config import FAVICON_SVG, get_settings
 from signboard.models import ShopSpec
 from signboard.rules_gen import UnsafeRulesError, validate_rules_ast
 from signboard.runtime import notify, rules_worker
-from signboard.runtime.mcp_server import handle_mcp_request, handle_root_mcp_request
+from signboard.runtime.mcp_server import (
+    _quote_with_latest_booking_fallback,
+    check_booking_hours,
+    handle_mcp_request,
+    handle_root_mcp_request,
+)
 from signboard.runtime.pages import (
     build_directory_agent_card,
     build_shop_agent_card,
@@ -185,7 +190,7 @@ def create_runtime_app(
                 status_code=400,
             )
 
-        open_res = rules_worker.is_open(rules_path, start_dt.isoformat(), svc.duration_min)
+        open_res = check_booking_hours(spec, rules_path, start_dt, svc.duration_min)
         if not open_res.get("ok"):
             return HTMLResponse(
                 render_booking_page(
@@ -197,7 +202,15 @@ def create_runtime_app(
                 status_code=400,
             )
 
-        quote_res = rules_worker.quote(rules_path, svc.id, variant, start_dt.isoformat(), [])
+        quote_res = _quote_with_latest_booking_fallback(
+            spec,
+            rules_path,
+            svc,
+            variant,
+            start_dt,
+            [],
+            bypassed_rules_hours=bool(open_res.get("bypassed_rules_hours")),
+        )
         if not quote_res.get("ok") or not quote_res.get("price_inr"):
             return HTMLResponse(
                 render_booking_page(

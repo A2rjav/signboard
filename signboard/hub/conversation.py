@@ -19,7 +19,14 @@ from signboard import demo_shops, extract, readback, state
 from signboard.config import PROJECT_ROOT, get_settings
 from signboard.hub import pipeline, whatsapp
 from signboard.hub.whatsapp import HubEventBus
-from signboard.models import ReadbackDisagreement, ReadbackQuestion, ReadbackReport, ShopSpec, StagingReport
+from signboard.models import (
+    ReadbackAnswer,
+    ReadbackDisagreement,
+    ReadbackQuestion,
+    ReadbackReport,
+    ShopSpec,
+    StagingReport,
+)
 
 logger = logging.getLogger(__name__)
 IST = timezone(timedelta(hours=5, minutes=30))
@@ -772,16 +779,123 @@ class ConversationEngine:
                     svc_lbl = f"{svc_name} ({q_obj.variant})" if q_obj.variant else svc_name
                     return f"{svc_lbl} on {weekday} at {time_str} costs Rs {parsed_price} in total."
                 if parsed_avail is False:
+                    if spec.hours.latest_booking and dt.weekday() not in spec.hours.closed_days:
+                        return (
+                            f"No bookings are accepted on {weekday} at or after {time_str} "
+                            f"(latest booking {spec.hours.latest_booking})."
+                        )
                     open_h, _ = readback._parse_hhmm(spec.hours.open, (10, 0))
                     close_h, _ = readback._parse_hhmm(spec.hours.close, (20, 0))
                     if open_h <= dt.hour < close_h:
                         return f"The shop is closed on {weekday} (no bookings on {weekday} at {time_str})."
                     return f"No bookings are accepted on {weekday} at {time_str} (shop is closed then)."
                 if parsed_avail is True:
-                    return f"The shop is open for bookings on {weekday} at {time_str}."
+                    lb_note = f" (latest booking {spec.hours.latest_booking})" if spec.hours.latest_booking else ""
+                    return f"The shop is open for bookings on {weekday} at {time_str}{lb_note}."
             except ValueError:
                 pass
         return ans_val.strip()
+
+    @staticmethod
+    def _update_spec_hours_from_disagreement(
+        spec: ShopSpec,
+        q_obj: ReadbackQuestion,
+        pub_ans: ReadbackAnswer | None,
+        raw_ans: ReadbackAnswer | None,
+        *,
+        want_open: bool,
+        ans_val: str = "",
+    ) -> ShopSpec:
+        """Update ShopSpec hours (latest_booking, open, breaks, closed_days) when owner settles open/closed."""
+        if not q_obj.when_iso:
+            return spec
+        try:
+            dt = datetime.fromisoformat(q_obj.when_iso)
+        except ValueError:
+            return spec
+
+        hours = spec.hours
+        dt_hm = (dt.hour, dt.minute)
+        dt_str = f"{dt.hour:02d}:{dt.minute:02d}"
+        open_hm = readback._parse_hhmm(hours.open, (10, 0))
+        close_hm = readback._parse_hhmm(hours.close, (20, 0))
+        lb_hm = readback._parse_hhmm(hours.latest_booking, close_hm) if hours.latest_booking else None
+        svc_dur = next(
+            (s.duration_min for s in spec.services if q_obj.service_id and s.id.lower() == q_obj.service_id.lower()),
+            30,
+        )
+
+        if want_open:
+            new_closed = [wd for wd in hours.closed_days if wd != dt.weekday()]
+            new_breaks = []
+            end_dt = dt + timedelta(minutes=svc_dur)
+            for brk in hours.breaks:
+                bh, bm = readback._parse_hhmm(brk.start, (0, 0))
+                eh, em = readback._parse_hhmm(brk.end, (0, 0))
+                b_start = dt.replace(hour=bh, minute=bm, second=0, microsecond=0)
+                b_end = dt.replace(hour=eh, minute=em, second=0, microsecond=0)
+                if not (dt < b_end and end_dt > b_start):
+                    new_breaks.append(brk)
+
+            new_open = dt_str if dt_hm < open_hm else hours.open
+            end_hm = (end_dt.hour, end_dt.minute) if end_dt.date() == dt.date() else (24, 0)
+            pub_reason_low = (pub_ans.reason if pub_ans else "").lower()
+            hours_blocked = (
+                dt_hm >= close_hm
+                or end_hm > close_hm
+                or (lb_hm is not None and dt_hm >= lb_hm)
+                or bool(
+                    re.search(
+                        r"hours|operating|close|closing|outside|duration|extends|past|beyond|latest|last booking",
+                        pub_reason_low,
+                    )
+                )
+            )
+            new_latest = hours.latest_booking
+            if hours_blocked:
+                target_lb = max(lb_hm, dt_hm) if lb_hm is not None else dt_hm
+                new_latest = f"{target_lb[0]:02d}:{target_lb[1]:02d}"
+
+            updated_hours = hours.model_copy(
+                update={
+                    "open": new_open,
+                    "latest_booking": new_latest,
+                    "closed_days": new_closed,
+                    "breaks": new_breaks,
+                }
+            )
+            if updated_hours != hours:
+                return spec.model_copy(update={"hours": updated_hours})
+            return spec
+
+        # Symmetric case: owner settles as "closed" where published says open
+        raw_reason_low = (raw_ans.reason if raw_ans else "").lower()
+        ans_low = (ans_val or "").lower()
+        why_low = (q_obj.why or "").lower()
+        mentions_weekday = bool(
+            any(re.search(pat, txt) for pat, _ in _WEEKDAY_WORD_MAP for txt in (raw_reason_low, ans_low))
+            or re.search(r"\b(?:all day|full day)\b", f"{raw_reason_low} {ans_low}")
+        )
+        eff_close_hm = lb_hm or close_hm
+        dt_mins = dt.hour * 60 + dt.minute
+        eff_close_mins = eff_close_hm[0] * 60 + eff_close_hm[1]
+        is_closing_cutoff = (not mentions_weekday) and (
+            bool(re.search(r"last booking|latest|close|closing|hours|after\s+\d|late", raw_reason_low))
+            or bool(re.search(r"closing|last half|after closing", why_low))
+            or dt_mins >= eff_close_mins - 120
+        )
+        if is_closing_cutoff:
+            jb_dt = dt - timedelta(minutes=1) if dt_mins > 0 else dt
+            jb_hm = (jb_dt.hour, jb_dt.minute)
+            target_lb = min(lb_hm, jb_hm) if lb_hm is not None else jb_hm
+            new_latest = f"{target_lb[0]:02d}:{target_lb[1]:02d}"
+            updated_hours = hours.model_copy(update={"latest_booking": new_latest})
+            return spec.model_copy(update={"hours": updated_hours})
+
+        if dt.weekday() not in hours.closed_days:
+            updated_hours = hours.model_copy(update={"closed_days": sorted(list(hours.closed_days) + [dt.weekday()])})
+            return spec.model_copy(update={"hours": updated_hours})
+        return spec
 
     @staticmethod
     def _extract_explicit_target_from_words(text: str) -> tuple[int | None, bool | None]:
@@ -872,23 +986,19 @@ class ConversationEngine:
                 sess.pending_requote_targets[d.question_id] = (parsed_price, True, ans_val)
                 continue
 
-            if parsed_avail is not None and q_obj is not None and q_obj.when_iso:
-                try:
-                    dt = datetime.fromisoformat(q_obj.when_iso)
-                    open_h, _ = readback._parse_hhmm(sess.spec.hours.open, (10, 0))
-                    close_h, _ = readback._parse_hhmm(sess.spec.hours.close, (20, 0))
-                    if open_h <= dt.hour < close_h:
-                        cur_closed = list(sess.spec.hours.closed_days)
-                        if parsed_avail is False and dt.weekday() not in cur_closed:
-                            sess.spec = sess.spec.model_copy(
-                                update={"hours": sess.spec.hours.model_copy(update={"closed_days": sorted(cur_closed + [dt.weekday()])})}
-                            )
-                        elif parsed_avail is True and dt.weekday() in cur_closed:
-                            sess.spec = sess.spec.model_copy(
-                                update={"hours": sess.spec.hours.model_copy(update={"closed_days": [wd for wd in cur_closed if wd != dt.weekday()]})}
-                            )
-                except ValueError:
-                    pass
+            eff_avail = parsed_avail
+            if eff_avail is None and parsed_price is None:
+                _, eff_avail = self._extract_explicit_target_from_words(ans_val)
+
+            if eff_avail is not None and q_obj is not None and q_obj.when_iso:
+                sess.spec = self._update_spec_hours_from_disagreement(
+                    sess.spec,
+                    q_obj,
+                    pub_ans,
+                    d.raw,
+                    want_open=eff_avail,
+                    ans_val=ans_val,
+                )
             elif parsed_price is None and parsed_avail is None:
                 is_closing_q = bool(
                     (q_obj is not None and q_obj.category in ("hours", "last_slot"))
@@ -896,7 +1006,7 @@ class ConversationEngine:
                 )
                 sess.spec = _update_spec_hours_from_rule_answer(sess.spec, ans_val, is_closing_q)
 
-            sentence = self._build_rule_sentence(sess.spec, q_obj, ans_val, parsed_price, parsed_avail)
+            sentence = self._build_rule_sentence(sess.spec, q_obj, ans_val, parsed_price, eff_avail if parsed_avail is not None else None)
             if sentence:
                 rule_sentences.append(sentence)
             if parsed_price is not None:
@@ -1460,8 +1570,20 @@ class ConversationEngine:
                     sess.settled_readback_ids.add(q.id)
                 else:
                     got_str = readback._format_answer_summary(new_pub)
+                    item_num = next(
+                        (i for i, d in enumerate(sess.last_readback.disagreements, start=1) if d.question_id == q.id),
+                        1,
+                    )
+                    if new_pub.available is False:
+                        keep_hint = f" Reply {item_num}=closed to keep it as published."
+                    elif target_avail is False and new_pub.available is True:
+                        keep_hint = f" Reply {item_num}=open to keep it as published."
+                    elif new_pub.total_price_inr is not None:
+                        keep_hint = f" Reply {item_num}={new_pub.total_price_inr} to keep it as published."
+                    else:
+                        keep_hint = ""
                     still_open_notes.append(
-                        f"After updating rules, published quote is still {got_str} ({new_pub.reason}) instead of {expected_str}."
+                        f"After updating rules, published quote is still {got_str} ({new_pub.reason}) instead of {expected_str}.{keep_hint}"
                     )
 
             merged_pubs = [pub_by_id[q.id] for q in sess.last_readback.questions if q.id in pub_by_id]

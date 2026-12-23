@@ -38,6 +38,10 @@ def build_rules_source(
         }
     open_h, open_m = [int(x) for x in spec.hours.open.split(":")]
     close_h, close_m = [int(x) for x in spec.hours.close.split(":")]
+    latest_booking: tuple[int, int] | None = None
+    if spec.hours.latest_booking:
+        lb_h, lb_m = [int(x) for x in spec.hours.latest_booking.split(":")]
+        latest_booking = (lb_h, lb_m)
     closed_days = sorted(set(spec.hours.closed_days))
     services_lit = json.dumps(services_dict, indent=4, ensure_ascii=False)
     # Replace JSON null/true/false with Python literals
@@ -53,6 +57,7 @@ IST = timezone(timedelta(hours=5, minutes=30))
 SERVICES = {services_lit}
 OPEN_HOUR, OPEN_MIN = {open_h}, {open_m}
 CLOSE_HOUR, CLOSE_MIN = {close_h}, {close_m}
+LATEST_BOOKING = {latest_booking!r}
 CLOSED_DAYS = {set(closed_days)!r}
 CHAIRS = {spec.chairs}
 SURCHARGE_START_HOUR = {surcharge_start_hour!r}
@@ -77,12 +82,19 @@ def is_open(start_iso: str, duration_min: int) -> dict:
         return {{"ok": False, "reason": "Invalid start_iso"}}
     if dt.weekday() in CLOSED_DAYS:
         return {{"ok": False, "reason": f"Closed on {{DAY_NAMES[dt.weekday()]}}"}}
+    open_dt = dt.replace(hour=OPEN_HOUR, minute=OPEN_MIN, second=0, microsecond=0)
+    close_dt = dt.replace(hour=CLOSE_HOUR, minute=CLOSE_MIN, second=0, microsecond=0)
+    if dt < open_dt:
+        return {{"ok": False, "reason": f"Outside hours ({{OPEN_HOUR:02d}}:{{OPEN_MIN:02d}}-{{CLOSE_HOUR:02d}}:{{CLOSE_MIN:02d}})"}}
+    if LATEST_BOOKING is not None:
+        latest_dt = dt.replace(hour=LATEST_BOOKING[0], minute=LATEST_BOOKING[1], second=0, microsecond=0)
+        if dt > latest_dt:
+            return {{"ok": False, "reason": f"After latest booking time ({{LATEST_BOOKING[0]:02d}}:{{LATEST_BOOKING[1]:02d}})"}}
+        return {{"ok": True, "reason": None}}
     end_dt = dt + timedelta(minutes=duration_min)
     if end_dt.date() != dt.date():
         return {{"ok": False, "reason": "Booking extends past closing"}}
-    open_dt = dt.replace(hour=OPEN_HOUR, minute=OPEN_MIN, second=0, microsecond=0)
-    close_dt = dt.replace(hour=CLOSE_HOUR, minute=CLOSE_MIN, second=0, microsecond=0)
-    if dt < open_dt or end_dt > close_dt:
+    if end_dt > close_dt:
         return {{"ok": False, "reason": f"Outside hours ({{OPEN_HOUR:02d}}:{{OPEN_MIN:02d}}-{{CLOSE_HOUR:02d}}:{{CLOSE_MIN:02d}})"}}
     return {{"ok": True, "reason": None}}
 

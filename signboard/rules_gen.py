@@ -127,7 +127,10 @@ STRICT REQUIREMENTS:
    def is_open(start_iso: str, duration_min: int) -> dict:
        # Parse start_iso (assume IST +05:30 if naive, or convert to +05:30).
        # Check closed_days (weekday(): 0=Mon..6=Sun) from spec AND owner_rules_text (e.g., Tuesday closed -> weekday 1).
-       # Check opening/closing hours from spec (e.g. 10:00 to 20:00): start time >= open AND start + duration_min <= close, and not overlapping breaks.
+       # Check opening/closing hours from spec:
+       # - Reject if start time < open or overlapping any break.
+       # - If spec.hours.latest_booking is set (not null, e.g. "20:30"), a booking starting at or before latest_booking (start_time <= latest_booking, inclusive!) is OPEN even if start + duration_min extends past spec.hours.close (latest_booking wins over the closing/duration check); bookings starting strictly after latest_booking (start_time > latest_booking) are CLOSED.
+       # - If spec.hours.latest_booking is null, check start + duration_min <= close (and any latest-booking time in owner_rules_text inclusively: start_time <= latest_booking).
        # Reject duration_min <= 0.
        # Return dict: {{"ok": bool, "reason": str | None}}
 

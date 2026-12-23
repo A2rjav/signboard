@@ -30,7 +30,8 @@ from signboard.models import (
     slugify,
 )
 from signboard.runtime import rules_worker
-from signboard.runtime.mcp_server import quote_service_booking
+from signboard.runtime.mcp_server import check_booking_hours, quote_service_booking
+from signboard.runtime.store import parse_iso_ist
 
 IST = timezone(timedelta(hours=5, minutes=30))
 _WEEKDAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
@@ -393,10 +394,11 @@ def generate_readback_questions(
     owner_words_parts = [p.strip() for p in (voice_transcript, owner_rules_text) if p and p.strip()]
     owner_words = "\n".join(owner_words_parts) or "(none provided)"
 
+    latest_note = f", latest booking {spec.hours.latest_booking}" if spec.hours.latest_booking else ""
     prompt = f"""Pick {cap} concrete booking test slots to verify a local shop's published booking rules and prices BEFORE going live.
 
 Shop: {spec.name}
-Card printed hours: {spec.hours.open} to {spec.hours.close} (24h)
+Card printed hours: {spec.hours.open} to {spec.hours.close} (24h){latest_note}
 Card printed closed days: {closed_names or ['None']}
 Services and variants (names only, NO prices):
 {json.dumps(services_no_prices, indent=2, ensure_ascii=False)}
@@ -542,7 +544,8 @@ def _quote_with_rules_path(
 
         if q.when_iso:
             try:
-                open_res = rules_worker.is_open(rules_path, q.when_iso, 30)
+                start_dt = parse_iso_ist(q.when_iso)
+                open_res = check_booking_hours(spec, rules_path, start_dt, 30)
                 ok = bool(open_res.get("ok"))
                 out.append(
                     ReadbackAnswer(

@@ -43,6 +43,7 @@ class Break(BaseModel):
 class Hours(BaseModel):
     open: str = "10:00"
     close: str = "20:00"
+    latest_booking: str | None = None
     closed_days: list[int] = Field(default_factory=list)
     breaks: list[Break] = Field(default_factory=list)
 
