@@ -90,7 +90,7 @@ def build_subtitles(
             st = scene_start + 0.2 + float(sent["start_s"])
             en = scene_start + 0.2 + float(sent["end_s"])
             text = sent["text"].strip()
-            chunks = split_to_max_2_lines(text, width=44)
+            chunks = split_to_max_2_lines(text, width=64)
             if len(chunks) == 1:
                 cues.append({"start": st, "end": en, "text": chunks[0]})
             else:
@@ -125,7 +125,7 @@ ScaledBorderAndShadow: yes
 
 [V4+ Styles]
 Format: Name, Fontname, Fontsize, PrimaryColour, SecondaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
-Style: Default,Segoe UI,40,&H00FFFFFF,&H00FFFFFF,&H33111726,&H33111726,0,0,0,0,100,100,0,0,3,16,0,2,80,80,36,1
+Style: Default,Segoe UI,36,&H00FCEFE3,&H00FCEFE3,&H0022150F,&H00000000,0,0,0,0,100,100,0,0,1,0,0,2,80,80,18,1
 
 [Events]
 Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
@@ -373,6 +373,8 @@ def main() -> None:
             "-i",
             str(mixed_wav),
             "-vf",
+            f"drawbox=x=0:y=ih-110:w=iw:h=110:color=#22150F@1.0:t=fill,"
+            f"drawbox=x=0:y=ih-110:w=iw:h=2:color=#F5A511@0.9:t=fill,"
             f"ass='{ass_escaped}',format=yuv420p",
             "-af",
             ln_filter,

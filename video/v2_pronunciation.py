@@ -414,19 +414,19 @@ def build_scenes_text() -> dict[str, dict[str, str]]:
         },
         "S3": {
             "display": (
-                "Here is the real flow, in our WhatsApp simulator. The owner types her rules in Hinglish and "
+                "This is the real flow, in our WhatsApp simulator. The owner types her rules in Hinglish and "
                 "sends a photo of the card. A model reads 19 prices and writes her rules as code. Then the "
                 "read-back test runs. It picks 10 bookings at the awkward moments: exactly 6 pm, the last slot, "
                 "a closed day. One model reads only the photo and her words. The other side is not a model: it "
-                f"is the exact quote our connector gives a customer. {s3_disagree_disp} "
+                f"is the same price that our connector gives a customer. {s3_disagree_disp} "
                 "She answers, and only then the shop goes live: 10/10 checked, approved by owner, with today's date."
             ),
             "spoken": (
-                "Here is the real flow, in our WhatsApp simulator. The owner types her rules in Hinglish, and "
+                "This is the real flow, in our WhatsApp simulator. The owner types her rules in English and Hindi, and "
                 "sends a photo of the card. A model reads nineteen prices, and writes her rules as code. Then "
                 "the read-back test runs. It picks ten bookings at the awkward moments: exactly six P M, the "
                 "last slot, a closed day. One model reads only the photo and her words. The other side is not a "
-                f"model: it is the exact quote our connector gives a customer. {s3_disagree_spk} "
+                f"model: it is the same price that our connector gives a customer. {s3_disagree_spk} "
                 "She answers, and only then the shop goes live: ten out of ten checked, approved by owner, with today's date."
             ),
         },
@@ -568,13 +568,26 @@ def find_matching_respellings(spoken: str, mismatches: list[dict]) -> list[tuple
     return suggestions
 
 
-async def generate_and_check_scenes(voice: str) -> dict:
+async def generate_and_check_scenes(voice: str, only_scenes: set[str] | None = None) -> dict:
     AUDIO_DIR.mkdir(parents=True, exist_ok=True)
     scenes_cfg = build_scenes_text()
+    meta_path = AUDIO_DIR / "narration_meta.json"
+    existing_scenes: dict[str, dict] = {}
+    if only_scenes and meta_path.is_file():
+        existing_scenes = json.loads(meta_path.read_text(encoding="utf-8")).get("scenes", {})
+
     scene_results: dict[str, dict] = {}
     listen_manually: list[str] = []
 
     for sid, cfg in scenes_cfg.items():
+        if only_scenes and sid not in only_scenes and sid in existing_scenes:
+            prev = existing_scenes[sid]
+            scene_results[sid] = prev
+            for mm in prev.get("mismatches") or []:
+                if mm.get("expected"):
+                    listen_manually.append(f"{sid}: expected '{mm['expected']}', heard '{mm['got']}'")
+            continue
+
         display = cfg["display"]
         spoken = cfg["spoken"]
         mp3 = AUDIO_DIR / f"{sid}.mp3"
@@ -594,15 +607,48 @@ async def generate_and_check_scenes(voice: str) -> dict:
             }
         ]
 
+        best_display = display
         best_spoken = spoken
         best_transcript = transcript
         best_align = align
         best_boundaries = boundaries
         best_mp3_bytes = mp3.read_bytes()
 
-        if align["match_rate"] < 1.0 and align["mismatches"]:
+        # For S3: if the first two words ("This is") are misheard, fall back to
+        # "In our WhatsApp simulator, this is the real flow." in both spoken and display.
+        if sid == "S3":
+            got_words = normalize_words(transcript)
+            if got_words[:2] != ["this", "is"]:
+                alt_open = "In our WhatsApp simulator, this is the real flow."
+                orig_open = "This is the real flow, in our WhatsApp simulator."
+                alt_spoken = spoken.replace(orig_open, alt_open, 1)
+                alt_display = display.replace(orig_open, alt_open, 1)
+                alt_mp3 = AUDIO_DIR / f"{sid}_try_opening.mp3"
+                alt_bounds = await synth_one(f"{sid}-opening", alt_spoken, voice, alt_mp3)
+                alt_tr = transcribe_audio(alt_mp3)
+                alt_al = align_words(alt_spoken, alt_tr)
+                tries_log.append(
+                    {
+                        "try": len(tries_log),
+                        "changed": f"{orig_open} -> {alt_open}",
+                        "spoken": alt_spoken,
+                        "transcript": alt_tr,
+                        "match_rate": alt_al["match_rate"],
+                        "mismatches": alt_al["mismatches"],
+                    }
+                )
+                alt_got = normalize_words(alt_tr)
+                if alt_got[:2] == ["in", "our"] or alt_al["match_rate"] > best_align["match_rate"]:
+                    best_display = alt_display
+                    best_spoken = alt_spoken
+                    best_transcript = alt_tr
+                    best_align = alt_al
+                    best_boundaries = alt_bounds
+                    best_mp3_bytes = alt_mp3.read_bytes()
+
+        if best_align["match_rate"] < 1.0 and best_align["mismatches"] and sid != "S3":
             # Try up to 3 respelling attempts for mismatched terms
-            candidates = find_matching_respellings(spoken, align["mismatches"])[:3]
+            candidates = find_matching_respellings(best_spoken, best_align["mismatches"])[:3]
             for try_idx, (orig_sub, repl) in enumerate(candidates, start=1):
                 cand_spoken = re.sub(re.escape(orig_sub), repl, best_spoken, count=1, flags=re.IGNORECASE)
                 if cand_spoken == best_spoken:
@@ -613,7 +659,7 @@ async def generate_and_check_scenes(voice: str) -> dict:
                 cand_al = align_words(cand_spoken, cand_tr)
                 tries_log.append(
                     {
-                        "try": try_idx,
+                        "try": len(tries_log),
                         "changed": f"{orig_sub} -> {repl}",
                         "spoken": cand_spoken,
                         "transcript": cand_tr,
@@ -637,7 +683,7 @@ async def generate_and_check_scenes(voice: str) -> dict:
         )
         dur = ffprobe_duration(wav)
         health = inspect_audio_health(wav)
-        sents = split_sentences(display)
+        sents = split_sentences(best_display)
         sent_spans = align_sentences(sents, best_boundaries, dur)
 
         if best_align["mismatches"]:
@@ -646,7 +692,7 @@ async def generate_and_check_scenes(voice: str) -> dict:
                     listen_manually.append(f"{sid}: expected '{mm['expected']}', heard '{mm['got']}'")
 
         scene_results[sid] = {
-            "display": display,
+            "display": best_display,
             "spoken": best_spoken,
             "transcript": best_transcript,
             "match_rate": best_align["match_rate"],
@@ -664,7 +710,7 @@ async def generate_and_check_scenes(voice: str) -> dict:
     return {"scenes": scene_results, "listen_manually": listen_manually}
 
 
-async def run_all(do_check_sheet: bool = True, do_narration: bool = True) -> None:
+async def run_all(do_check_sheet: bool = True, do_narration: bool = True, only_scenes: set[str] | None = None) -> None:
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     AUDIO_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -687,7 +733,7 @@ async def run_all(do_check_sheet: bool = True, do_narration: bool = True) -> Non
 
     nar_data: dict = {"scenes": {}, "listen_manually": []}
     if do_narration:
-        nar_data = await generate_and_check_scenes(chosen_voice)
+        nar_data = await generate_and_check_scenes(chosen_voice, only_scenes=only_scenes)
         total_raw = sum(s["scene_duration_s"] for s in nar_data["scenes"].values())
         xf = 0.4
         total_est = total_raw - xf * max(0, len(nar_data["scenes"]) - 1)
@@ -701,6 +747,14 @@ async def run_all(do_check_sheet: bool = True, do_narration: bool = True) -> Non
         print(f"\nNarration meta saved -> {AUDIO_DIR / 'narration_meta.json'} (est total: {total_est:.2f}s)")
 
     # Write pronunciation_report.md
+    report_path = OUT_DIR / "pronunciation_report.md"
+    existing_check_section = ""
+    if not check_rows and report_path.is_file():
+        old_rep = report_path.read_text(encoding="utf-8")
+        marker = "## Check Sheet (`pronunciation_check.mp3`)"
+        if marker in old_rep:
+            existing_check_section = old_rep[old_rep.index(marker) :].rstrip()
+
     lines: list[str] = [
         "# Pronunciation & Audio Health Report (Signboard 2.0)",
         "",
@@ -750,14 +804,22 @@ async def run_all(do_check_sheet: bool = True, do_narration: bool = True) -> Non
                 f"| {row['idx']} | {row['term']} | {row['alone_match_rate']:.0%} | {row['carrier_match_rate']:.0%} | {row['transcript_alone']} | {row['transcript_carrier']} |"
             )
         lines.append("")
+    elif existing_check_section:
+        lines.append(existing_check_section)
+        lines.append("")
 
-    report_path = OUT_DIR / "pronunciation_report.md"
     report_path.write_text("\n".join(lines), encoding="utf-8")
     print(f"Wrote {report_path}")
 
 
 if __name__ == "__main__":
-    args = set(sys.argv[1:])
-    do_cs = (not args) or ("--check-sheet" in args)
-    do_nar = (not args) or ("--narration" in args)
-    asyncio.run(run_all(do_check_sheet=do_cs, do_narration=do_nar))
+    argv = sys.argv[1:]
+    only_scenes: set[str] | None = None
+    if "--only" in argv:
+        idx = argv.index("--only")
+        if idx + 1 < len(argv):
+            only_scenes = {s.strip().upper() for s in argv[idx + 1].split(",") if s.strip()}
+    args = set(argv)
+    do_cs = ("--check-sheet" in args) or (not args)
+    do_nar = ("--narration" in args) or (only_scenes is not None) or (not args)
+    asyncio.run(run_all(do_check_sheet=do_cs, do_narration=do_nar, only_scenes=only_scenes))

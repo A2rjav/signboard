@@ -109,41 +109,202 @@ font-family:'Geist','Segoe UI',system-ui,sans-serif;font-size:20px;font-weight:6
     return out_map
 
 
-def _piecewise_cos_expr(keyframes: list[tuple[float, float, float]], t_var: str = "((on-1)/30)") -> str:
-    if len(keyframes) == 1:
-        return f"{keyframes[0][2]:.5f}"
-    branches: list[tuple[float, str]] = []
-    for i, (ts, te, val) in enumerate(keyframes):
-        if i > 0:
-            prev_te = keyframes[i - 1][1]
-            prev_v = keyframes[i - 1][2]
-            dt = max(0.05, ts - prev_te)
-            if abs(val - prev_v) < 1e-6:
-                trans_expr = f"{val:.5f}"
+def make_message_card_pngs(specs: list[dict]) -> dict[str, Path]:
+    """Render readable 'from the run' message cards for the right side of S3 and S4-hub."""
+    TMP_DIR.mkdir(parents=True, exist_ok=True)
+    out_map: dict[str, Path] = {}
+    if not specs:
+        return out_map
+    with sync_playwright() as p:
+        b = p.chromium.launch(channel="chrome", headless=True)
+        pg = b.new_page(viewport={"width": 1060, "height": 900}, device_scale_factor=1)
+        for spec in specs:
+            cid = spec["id"]
+            kicker = spec["kicker"]
+            sender = spec["sender"]
+            text = spec["text"]
+            is_dark = spec.get("dark", False)
+            is_price_list = spec.get("price_list", False)
+
+            out = TMP_DIR / f"msgcard_{cid}.png"
+            hp = TMP_DIR / f"msgcard_{cid}.html"
+
+            if is_price_list:
+                lines = text.splitlines()
+                head_line = lines[0] if lines else ""
+                foot_line = lines[-1] if len(lines) > 1 else ""
+                items = lines[1:-1] if len(lines) > 2 else []
+                mid = (len(items) + 1) // 2
+                col1 = "".join(f'<div class="pl-item">{html_lib.escape(x)}</div>' for x in items[:mid])
+                col2 = "".join(f'<div class="pl-item">{html_lib.escape(x)}</div>' for x in items[mid:])
+                body_html = (
+                    f'<div class="pl-head">{html_lib.escape(head_line)}</div>'
+                    f'<div class="pl-grid"><div>{col1}</div><div>{col2}</div></div>'
+                    f'<div class="pl-foot">{html_lib.escape(foot_line)}</div>'
+                )
             else:
-                dv = val - prev_v
-                trans_expr = f"({prev_v:.5f}+({dv:.5f})*(0.5-0.5*cos(PI*({t_var}-{prev_te:.4f})/{dt:.4f})))"
-            branches.append((ts, trans_expr))
-        branches.append((te, f"{val:.5f}"))
-    expr = f"{keyframes[-1][2]:.5f}"
-    for t_end, val_expr in reversed(branches[:-1]):
-        expr = f"if(lt({t_var},{t_end:.4f}),{val_expr},{expr})"
-    return expr
+                n_chars = len(text)
+                n_lines = text.count("\n") + 1
+                if n_lines >= 6 or n_chars > 260:
+                    fsize = "23px"
+                elif n_chars > 140:
+                    fsize = "27px"
+                else:
+                    fsize = "32px"
+                body_html = f'<div class="msg-body" style="font-size:{fsize};">{html_lib.escape(text)}</div>'
+
+            bg_css = "linear-gradient(180deg,#3A2318 0%,#2B1912 100%)" if is_dark else "#FFFFFF"
+            fg_css = "#FCEFE3" if is_dark else "#261711"
+            muted_css = "#CDB3A1" if is_dark else "#75604F"
+            border_col = "#F5A511" if is_dark else "#261711"
+            shadow_col = "#F5A511" if not is_dark else "#C2410C"
+            pill_bg = "rgba(245,179,22,0.16)" if is_dark else "#FFF3E2"
+            pill_fg = "#F5B316" if is_dark else "#9A3412"
+            pill_bd = "#F5A511" if is_dark else "#D8B892"
+
+            html = f"""<!DOCTYPE html><html><head><meta charset="utf-8"/><style>
+* {{ box-sizing: border-box; margin: 0; padding: 0; }}
+body {{ background: transparent; padding: 10px; font-family: 'Geist','Segoe UI',system-ui,sans-serif; }}
+#card {{
+  width: 980px;
+  padding: 28px 32px;
+  border-radius: 18px;
+  background: {bg_css};
+  border: 2.5px solid {border_col};
+  box-shadow: 7px 7px 0 {shadow_col};
+  color: {fg_css};
+}}
+.hdr {{
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 14px;
+  padding-bottom: 16px;
+  margin-bottom: 18px;
+  border-bottom: 1.5px solid {muted_css}44;
+}}
+.kicker {{
+  display: inline-block;
+  padding: 6px 14px;
+  border-radius: 8px;
+  background: #F5B316;
+  color: #261711;
+  border: 2px solid #261711;
+  font-size: 17px;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+}}
+.run-tag {{
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-radius: 8px;
+  background: {pill_bg};
+  border: 1.5px solid {pill_bd};
+  color: {pill_fg};
+  font-size: 16px;
+  font-weight: 700;
+}}
+.msg-body {{
+  line-height: 1.44;
+  font-weight: 600;
+  white-space: pre-wrap;
+  word-break: break-word;
+}}
+.pl-head {{ font-size: 20px; font-weight: 800; margin-bottom: 12px; color: {fg_css}; }}
+.pl-grid {{ display: grid; grid-template-columns: 1fr 1fr; gap: 6px 24px; font-size: 17px; line-height: 1.38; font-weight: 600; }}
+.pl-item {{ padding: 2px 0; border-bottom: 1px solid {muted_css}26; }}
+.pl-foot {{ margin-top: 12px; font-size: 18px; font-weight: 700; color: {pill_fg}; }}
+</style></head><body>
+<div id="card">
+  <div class="hdr">
+    <span class="kicker">{html_lib.escape(kicker)}</span>
+    <span class="run-tag">from the run &middot; {html_lib.escape(sender)}</span>
+  </div>
+  {body_html}
+</div></body></html>"""
+            hp.write_text(html, encoding="utf-8")
+            pg.goto(hp.as_uri())
+            pg.locator("#card").screenshot(path=str(out), omit_background=True)
+            out_map[cid] = out
+        b.close()
+    return out_map
 
 
-def _zoompan_filter(poses: list[tuple[float, float, float, float, float]]) -> str:
-    z_kf = [(a, b, z) for (a, b, _cx, _cy, z) in poses]
-    cx_kf = [(a, b, cx) for (a, b, cx, _cy, _z) in poses]
-    cy_kf = [(a, b, cy) for (a, b, _cx, cy, _z) in poses]
-    z_expr = _piecewise_cos_expr(z_kf)
-    cx_expr = _piecewise_cos_expr(cx_kf)
-    cy_expr = _piecewise_cos_expr(cy_kf)
-    x_expr = f"max(0,min(iw-iw/zoom,({cx_expr})*iw-(iw/zoom/2)))"
-    y_expr = f"max(0,min(ih-ih/zoom,({cy_expr})*ih-(ih/zoom/2)))"
-    return (
-        "scale=3840:2160:flags=lanczos,"
-        f"zoompan=z='{z_expr}':x='{x_expr}':y='{y_expr}':d=1:s=1920x1080:fps=30"
+def _phone_crop_filter() -> str:
+    """Crop the phone simulator (380x572 at x=1148,y=213) and scale 1.50x to 570x858 (~80% height)."""
+    return "crop=380:572:1148:213,scale=570:858:flags=lanczos,setsar=1"
+
+
+def _apply_phone_stage_and_encode(
+    src_video: Path,
+    seg_vf: str,
+    out_mp4: Path,
+    cards: list[tuple[float, float, Path]],
+    badge_png: Path | None,
+    corner_png: Path,
+    out_dur: float,
+) -> None:
+    """Composite cropped phone (left-center) + 'from the run' message cards (right) on #FAF1E9 canvas."""
+    inputs = ["-i", str(src_video), "-i", str(corner_png)]
+    filter_parts = [
+        f"color=c=#FAF1E9:s=1920x1080:r=30:d={out_dur + 0.5:.3f}[bg]",
+        f"[0:v]{seg_vf}[vphone]",
+        "[bg][vphone]overlay=x=190:y=76:shortest=1[v0]",
+        "[v0][1:v]overlay=x=28:y=20[v1]",
+    ]
+    cur = "[v1]"
+    inp_idx = 2
+
+    for idx, (t0, t1, card_path) in enumerate(cards):
+        inputs.extend(["-i", str(card_path)])
+        nxt = f"[vc{idx}]"
+        filter_parts.append(
+            f"{cur}[{inp_idx}:v]overlay=x=835:y='max(96,(960-h)/2)':enable='between(t,{t0:.3f},{t1:.3f})'{nxt}"
+        )
+        cur = nxt
+        inp_idx += 1
+
+    if badge_png is not None:
+        inputs.extend(["-i", str(badge_png)])
+        nxt = "[vbadge]"
+        filter_parts.append(f"{cur}[{inp_idx}:v]overlay=x=W-w-28:y=20{nxt}")
+        cur = nxt
+
+    filter_parts.append(f"{cur}trim=duration={out_dur:.3f},setpts=PTS-STARTPTS,format=yuv420p[vout]")
+    subprocess.run(
+        [
+            "ffmpeg",
+            "-y",
+            "-hide_banner",
+            "-loglevel",
+            "error",
+            *inputs,
+            "-filter_complex",
+            ";".join(filter_parts),
+            "-map",
+            "[vout]",
+            "-c:v",
+            "libx264",
+            "-crf",
+            "16",
+            "-r",
+            "30",
+            str(out_mp4),
+        ],
+        check=True,
     )
+
+
+def _evt_map(events: list[dict]) -> dict[str, float]:
+    out: dict[str, float] = {}
+    for e in events:
+        k = e["event"]
+        if k not in out:
+            out[k] = float(e["t"])
+    return out
 
 
 def _apply_overlays_and_encode(
@@ -155,7 +316,6 @@ def _apply_overlays_and_encode(
     corner_png: Path,
 ) -> None:
     inputs = ["-i", str(src_video), "-i", str(corner_png)]
-    # Permanent corner caption at top-left (x=28, y=20)
     filter_parts = [f"[0:v]{base_vf}[vbase]", "[vbase][1:v]overlay=x=28:y=18[v0]"]
     cur = "[v0]"
     inp_idx = 2
@@ -200,15 +360,6 @@ def _apply_overlays_and_encode(
     )
 
 
-def _evt_map(events: list[dict]) -> dict[str, float]:
-    out: dict[str, float] = {}
-    for e in events:
-        k = e["event"]
-        if k not in out:
-            out[k] = float(e["t"])
-    return out
-
-
 def _render_segments_clip(
     scene_id: str,
     src_video: Path,
@@ -223,8 +374,11 @@ def _render_segments_clip(
     report_segs: list[dict] = []
     badge_cache: dict[int, Path] = {}
 
-    all_chip_specs = [(k, t) for seg in segments for (_a, _b, k, t) in seg.get("chips", [])]
-    chips_map = make_caption_chip_pngs(all_chip_specs)
+    all_card_specs: list[dict] = []
+    for seg in segments:
+        for (_a, _b, spec) in seg.get("cards", []):
+            all_card_specs.append(spec)
+    cards_map = make_message_card_pngs(all_card_specs)
 
     for idx, seg in enumerate(segments):
         s0 = max(0.0, min(src_dur - 0.1, seg["start"]))
@@ -244,8 +398,8 @@ def _render_segments_clip(
         ]
         if hold_tail > 0.01:
             parts.append(f"tpad=stop_mode=clone:stop_duration={hold_tail + 0.2:.3f}")
-        parts.append(_zoompan_filter(seg["poses"]))
-        parts.extend([f"trim=duration={out_d:.3f}", "setpts=PTS-STARTPTS", "setsar=1"])
+        parts.append(_phone_crop_filter())
+        parts.extend([f"trim=duration={out_d:.3f}", "setpts=PTS-STARTPTS"])
         vf = ",".join(parts)
 
         seg_mp4 = TMP_DIR / f"{scene_id}_seg{idx}.mp4"
@@ -256,8 +410,8 @@ def _render_segments_clip(
                 badge_cache[mult] = make_speed_badge_png(mult)
             badge_png = badge_cache[mult]
 
-        seg_chips = [(a, b, chips_map[(k, t)]) for (a, b, k, t) in seg.get("chips", [])]
-        _apply_overlays_and_encode(src_video, vf, seg_mp4, seg_chips, badge_png, corner_png)
+        seg_cards = [(a, b, cards_map[spec["id"]]) for (a, b, spec) in seg.get("cards", [])]
+        _apply_phone_stage_and_encode(src_video, vf, seg_mp4, seg_cards, badge_png, corner_png, out_d)
 
         seg_files.append(seg_mp4)
         report_segs.append(
@@ -306,7 +460,32 @@ def _render_segments_clip(
     return {"scene": scene_id, "target_dur": target_dur, "final_dur": final_dur, "segments": report_segs}
 
 
-def render_s3(target_dur: float, corner_png: Path) -> dict:
+def _msg_by_id(state_path: Path, msg_id: str) -> str:
+    data = json.loads(state_path.read_text(encoding="utf-8"))
+    for entry in data.get("mirror_log") or []:
+        if entry.get("id") == msg_id:
+            return entry["text"]
+    raise KeyError(f"Message id {msg_id!r} not found in {state_path}")
+
+
+def _load_run_messages() -> dict[str, str]:
+    s3_state = RAW_DIR / "s3_state.json"
+    s4_state = RAW_DIR / "s4_state.json"
+    return {
+        "s3_hinglish": _msg_by_id(s3_state, "542d021d0d"),
+        "s3_prices": _msg_by_id(s3_state, "df766760a5"),
+        "s3_rules_confirm": _msg_by_id(s3_state, "813bc8c28e"),
+        "s3_readback_wait": _msg_by_id(s3_state, "69dcb88820"),
+        "s3_readback_prompt": _msg_by_id(s3_state, "c943922d9b"),
+        "s3_youre_live": _msg_by_id(s3_state, "6ae4d74dd0"),
+        "s4_a1_alert": _msg_by_id(s4_state, "9c66f08e06"),
+        "s4_a1_confirmed": _msg_by_id(s4_state, "d51390495d"),
+        "s4_a2_alert": _msg_by_id(s4_state, "088474095e"),
+        "s4_a2_expired": _msg_by_id(s4_state, "1528bcc77a"),
+    }
+
+
+def render_s3(target_dur: float, corner_png: Path, msgs: dict[str, str]) -> dict:
     m = json.loads((RAW_DIR / "s3_timings.json").read_text(encoding="utf-8"))
     src = Path(m["video"])
     ev = _evt_map(m["events"])
@@ -316,9 +495,10 @@ def render_s3(target_dur: float, corner_png: Path) -> dict:
     t_rc = ev["rules_confirm_sending"]
     t_rb = ev["readback_wait_start"]
     t_live = ev["youre_live_shown"]
-    t_end = ev["end"]
+    t_pipe = ev.get("pipeline_track_shown", ev["end"])
+    t_end = min(t_pipe - 0.15, ev["end"])
 
-    # Distribute S3 target_dur cleanly across 4 phases (keeping phone mirror + "WhatsApp simulator" header visible)
+    # Distribute S3 target_dur cleanly across 4 phases (phone framed at ~80% height, header always visible)
     s0_out = round(target_dur * 0.25, 2)  # Hinglish + photo -> 19 prices
     s1_out = round(target_dur * 0.16, 2)  # Reply 1 + Reply 1
     s2_out = round(target_dur * 0.21, 2)  # Read-back test running (sped up with badge)
@@ -333,6 +513,7 @@ def render_s3(target_dur: float, corner_png: Path) -> dict:
     s2_end = max(s1_end + 1.0, t_rb - 0.3)
 
     s3_raw = max(0.5, t_end - s2_end)
+    live_switch = round(max(1.0, t_live - s2_end), 2)
 
     segments = [
         {
@@ -342,14 +523,28 @@ def render_s3(target_dur: float, corner_png: Path) -> dict:
             "target_out": s0_out,
             "hold_tail_s": max(0.0, s0_out - s0_raw),
             "speed_badge": False,
-            # Keep cx=0.695, cy=0.520, z=1.48 so entire phone frame + "WhatsApp simulator (in-browser)" header stays in view above subtitles
-            "poses": [
-                (0.00, 0.80, 0.55, 0.48, 1.18),
-                (1.50, s0_out, 0.695, 0.520, 1.48),
-            ],
-            "chips": [
-                (0.0, 4.5, "HINGLISH RULES", "Owner sends Hinglish rules + rate-card photo"),
-                (4.5, s0_out + 0.1, "EXTRACTED", "19 services & prices read from card"),
+            "cards": [
+                (
+                    0.0,
+                    4.2,
+                    {
+                        "id": "s3_hinglish",
+                        "kicker": "HINGLISH RULES",
+                        "sender": "Owner -> Signboard",
+                        "text": msgs["s3_hinglish"],
+                    },
+                ),
+                (
+                    4.2,
+                    s0_out + 0.1,
+                    {
+                        "id": "s3_prices",
+                        "kicker": "19 PRICES EXTRACTED",
+                        "sender": "Signboard -> Owner",
+                        "text": msgs["s3_prices"],
+                        "price_list": True,
+                    },
+                ),
             ],
         },
         {
@@ -359,8 +554,18 @@ def render_s3(target_dur: float, corner_png: Path) -> dict:
             "target_out": s1_out,
             "hold_tail_s": max(0.0, s1_out - s1_raw),
             "speed_badge": False,
-            "poses": [(0.00, s1_out, 0.695, 0.520, 1.50)],
-            "chips": [(0.0, s1_out + 0.1, "OWNER CONFIRMS", "Replies 1 to prices & 1 to keep rules")],
+            "cards": [
+                (
+                    0.0,
+                    s1_out + 0.1,
+                    {
+                        "id": "s3_rules_confirm",
+                        "kicker": "OWNER CONFIRMS",
+                        "sender": "Signboard -> Owner",
+                        "text": msgs["s3_rules_confirm"],
+                    },
+                ),
+            ],
         },
         {
             "label": "readback_test_running_sped_up",
@@ -369,8 +574,19 @@ def render_s3(target_dur: float, corner_png: Path) -> dict:
             "target_out": s2_out,
             "hold_tail_s": 0.0,
             "speed_badge": True,
-            "poses": [(0.00, s2_out, 0.695, 0.520, 1.48)],
-            "chips": [(0.0, s2_out + 0.1, "READ-BACK TEST", "Testing 10 awkward boundary bookings...")],
+            "cards": [
+                (
+                    0.0,
+                    s2_out + 0.1,
+                    {
+                        "id": "s3_readback_wait",
+                        "kicker": "READ-BACK TEST",
+                        "sender": "Signboard -> Owner",
+                        "text": msgs["s3_readback_wait"],
+                        "dark": True,
+                    },
+                ),
+            ],
         },
         {
             "label": "disagreements_settled_and_live",
@@ -379,13 +595,28 @@ def render_s3(target_dur: float, corner_png: Path) -> dict:
             "target_out": s3_out,
             "hold_tail_s": max(0.0, s3_out - s3_raw),
             "speed_badge": False,
-            "poses": [
-                (0.00, s3_out - 2.4, 0.695, 0.520, 1.52),
-                (s3_out - 1.8, s3_out, 0.52, 0.42, 1.25),
-            ],
-            "chips": [
-                (0.0, max(1.0, s3_out - 4.5), "OWNER SETTLES", "Cannot skip · replies 1=350 and 2=open"),
-                (max(1.0, s3_out - 4.5), s3_out + 0.1, "LIVE · DATED", "You're live (10/10 checked, 2026-12-23)"),
+            "cards": [
+                (
+                    0.0,
+                    live_switch,
+                    {
+                        "id": "s3_readback_prompt",
+                        "kicker": "2 TO CONFIRM · CANNOT SKIP",
+                        "sender": "Signboard -> Owner",
+                        "text": msgs["s3_readback_prompt"],
+                    },
+                ),
+                (
+                    live_switch,
+                    s3_out + 0.1,
+                    {
+                        "id": "s3_youre_live",
+                        "kicker": "LIVE · DATED APPROVAL",
+                        "sender": "Signboard -> Owner",
+                        "text": msgs["s3_youre_live"],
+                        "dark": True,
+                    },
+                ),
             ],
         },
     ]
@@ -496,7 +727,7 @@ window.__setVideoTime = function(t) {{
     _apply_overlays_and_encode(raw_term, "null", out_mp4, [], None, corner_png)
 
 
-def render_s4(target_dur: float, corner_png: Path) -> dict:
+def render_s4(target_dur: float, corner_png: Path, msgs: dict[str, str]) -> dict:
     m = json.loads((RAW_DIR / "s4_timings.json").read_text(encoding="utf-8"))
     src = Path(m["video"])
     ev = _evt_map(m["events"])
@@ -510,21 +741,21 @@ def render_s4(target_dur: float, corner_png: Path) -> dict:
 
     hub_mp4 = TMP_DIR / "s4_partB_hub.mp4"
     t_a1 = max(0.0, ev["a1_alert_shown"] - 0.5)
+    t_a1_conf = ev["a1_confirmed_shown"]
     t_a2 = ev["a2_alert_shown"]
     t_exp = ev["a2_expired_shown"]
-    t_end = ev["end"]
+    t_ledger = ev.get("bookings_ledger_shown", ev["end"])
+    t_end = min(t_ledger - 0.15, ev["end"])
 
-    # Sub-segments of Hub recording:
-    # 0: A1 alert -> A1 yes -> A1 confirmed
-    seg0_end = min(ev["booking_2_requested"] - 0.2, ev["a1_confirmed_shown"] + 1.4)
+    # Sub-segments of Hub recording (phone stays stationary, header always visible):
+    seg0_end = min(ev["booking_2_requested"] - 0.2, t_a1_conf + 1.4)
     seg0_out = round(hub_dur * 0.42, 2)
     seg0_raw = max(0.5, seg0_end - t_a1)
+    a1_switch = round(max(0.8, t_a1_conf - t_a1), 2)
 
-    # 1: A2 alert -> 45s expiry wait (sped up with badge!)
     seg1_end = max(t_a2 + 1.0, t_exp - 0.4)
     seg1_out = round(hub_dur * 0.34, 2)
 
-    # 2: Hold expired + slot released + live bookings ledger
     seg2_out = round(hub_dur - (seg0_out + seg1_out), 2)
     seg2_raw = max(0.5, t_end - seg1_end)
 
@@ -536,8 +767,29 @@ def render_s4(target_dur: float, corner_png: Path) -> dict:
             "target_out": seg0_out,
             "hold_tail_s": max(0.0, seg0_out - seg0_raw),
             "speed_badge": False,
-            "poses": [(0.00, seg0_out, 0.695, 0.520, 1.50)],
-            "chips": [(0.0, seg0_out + 0.1, "OWNER CONFIRMS A1", "Short code A1 · owner replies 'A1 yes'")],
+            "cards": [
+                (
+                    0.0,
+                    a1_switch,
+                    {
+                        "id": "s4_a1_alert",
+                        "kicker": "SHORT CODE A1",
+                        "sender": "Signboard -> Owner",
+                        "text": msgs["s4_a1_alert"],
+                    },
+                ),
+                (
+                    a1_switch,
+                    seg0_out + 0.1,
+                    {
+                        "id": "s4_a1_confirmed",
+                        "kicker": "OWNER CONFIRMS A1",
+                        "sender": "Signboard -> Owner",
+                        "text": msgs["s4_a1_confirmed"],
+                        "dark": True,
+                    },
+                ),
+            ],
         },
         {
             "label": "a2_hold_45s_wait_sped_up",
@@ -546,21 +798,39 @@ def render_s4(target_dur: float, corner_png: Path) -> dict:
             "target_out": seg1_out,
             "hold_tail_s": 0.0,
             "speed_badge": True,
-            "poses": [(0.00, seg1_out, 0.695, 0.520, 1.48)],
-            "chips": [(0.0, seg1_out + 0.1, "HOLD EXPIRY", "45 s demo setting; default 15 min")],
+            "cards": [
+                (
+                    0.0,
+                    seg1_out + 0.1,
+                    {
+                        "id": "s4_a2_alert",
+                        "kicker": "HOLD EXPIRY · 45 S DEMO (DEFAULT 15 MIN)",
+                        "sender": "Signboard -> Owner",
+                        "text": msgs["s4_a2_alert"],
+                    },
+                ),
+            ],
         },
         {
-            "label": "a2_expired_and_ledger",
+            "label": "a2_expired",
             "start": seg1_end,
             "end": t_end,
             "target_out": seg2_out,
             "hold_tail_s": max(0.0, seg2_out - seg2_raw),
             "speed_badge": False,
-            "poses": [
-                (0.00, max(0.5, seg2_out - 2.6), 0.695, 0.520, 1.50),
-                (max(0.5, seg2_out - 2.0), seg2_out, 0.68, 0.45, 1.25),
+            "cards": [
+                (
+                    0.0,
+                    seg2_out + 0.1,
+                    {
+                        "id": "s4_a2_expired",
+                        "kicker": "SLOT RELEASED · 45 S DEMO (DEFAULT 15 MIN)",
+                        "sender": "Signboard -> Owner",
+                        "text": msgs["s4_a2_expired"],
+                        "dark": True,
+                    },
+                ),
             ],
-            "chips": [(0.0, seg2_out + 0.1, "SLOT RELEASED", "45 s demo setting; default 15 min")],
         },
     ]
     hub_rep = _render_segments_clip("S4_hub", src, hub_segs, hub_dur, hub_mp4, corner_png)
@@ -593,15 +863,16 @@ def main() -> None:
     meta = json.loads(AUDIO_META.read_text(encoding="utf-8"))
     scenes = meta["scenes"]
     corner_png = make_corner_badge_png()
+    msgs = _load_run_messages()
 
     target = sys.argv[1] if len(sys.argv) > 1 else "all"
-    summary = {}
+    summary: dict = {"messages": msgs}
     if target in ("all", "s3"):
-        summary["S3"] = render_s3(scenes["S3"]["scene_duration_s"], corner_png)
+        summary["S3"] = render_s3(scenes["S3"]["scene_duration_s"], corner_png, msgs)
     if target in ("all", "s4"):
-        summary["S4"] = render_s4(scenes["S4"]["scene_duration_s"], corner_png)
+        summary["S4"] = render_s4(scenes["S4"]["scene_duration_s"], corner_png, msgs)
     if summary:
-        (BUILD_DIR / "v2_live_summary.json").write_text(json.dumps(summary, indent=2), encoding="utf-8")
+        (BUILD_DIR / "v2_live_summary.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
 
 
 if __name__ == "__main__":

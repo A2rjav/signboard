@@ -315,12 +315,12 @@ def build_s1_html(demo_img_b64: str, n_checked: int, m_flagged: int, settled_lab
         <div class="price-box" id="boxA">
           <div class="box-src">Card + owner's words</div>
           <div class="box-val">Rs 300</div>
-          <div class="box-sub">Read as "strictly after 6:00"</div>
+          <div class="box-sub">Independent reading of the photo and her words</div>
         </div>
         <div class="price-box warn" id="boxB">
           <div class="box-src">Published</div>
           <div class="box-val">Rs 350</div>
-          <div class="box-sub">Rule applied at hour &ge; 18</div>
+          <div class="box-sub">The quote the connector gives a customer</div>
         </div>
       </div>
 
