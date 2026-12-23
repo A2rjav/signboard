@@ -58,29 +58,29 @@
 sequenceDiagram
     autonumber
     actor Owner as Shop Owner (WhatsApp / Simulator)
-    participant Hub as Hub (:8800 · non-blocking)
-    participant R1 as AI Reader #1 (raw photo + voice)
-    participant R2 as AI Reader #2 (published data only)
-    participant RT as Runtime (:8801 · /mcp)
+    participant Hub as Hub (port 8800, non-blocking)
+    participant R1 as AI Reader 1 (raw photo and voice)
+    participant R2 as AI Reader 2 (published data only)
+    participant RT as Runtime (port 8801, /mcp)
     actor Agent as AI Assistant (Claude)
     actor Cust as Customer (Allowlisted WA)
 
-    Owner->>Hub: Photo + Hinglish voice note
+    Owner->>Hub: Photo and Hinglish voice note
     Hub-->>Owner: 200 OK immediately (Twilio timeout safe)
     Hub->>R1: 8-10 tricky questions (raw only)
-    Hub->>R2: Same questions (llms.txt + JSON-LD + rules.py)
-    R1-->>Hub: Raw answers (e.g. Haircut = ₹300)
-    R2-->>Hub: Published answers (e.g. Haircut = ₹800)
-    Hub-->>Owner: Disagreement #1 — reply to settle
-    Owner->>Hub: "1=300"
-    Hub->>RT: Publish dated ("10/10 checked, approved on <date>")
-    Agent->>RT: find_shops(area="Indiranagar", service="haircut", max_price=400, when="Sat 18:00")
-    RT-->>Agent: Returns Shree (₹300) & Metro (₹380); SKIPS Kora Cuts (₹320 + ₹100 peak = ₹420)
-    Agent->>RT: request_booking(shop_slug="shree-unisex-salon", ...)
-    RT-->>Owner: A1: Rohan, haircut, Sat 6pm, ₹300. Reply "A1 yes" / "A1 no"
-    Owner->>Hub: "A1 yes"
+    Hub->>R2: Same questions (llms.txt, JSON-LD, rules.py)
+    R1-->>Hub: Raw answers (Haircut ₹300)
+    R2-->>Hub: Published answers (Haircut ₹800)
+    Hub-->>Owner: Disagreement 1 - reply to settle
+    Owner->>Hub: 1=300
+    Hub->>RT: Publish dated (10/10 checked, approved on date)
+    Agent->>RT: find_shops Indiranagar, haircut, under ₹400, Sat 18:00
+    RT-->>Agent: Shree ₹300 and Metro ₹380 (skips Kora Cuts ₹320 and ₹100 peak = ₹420)
+    Agent->>RT: request_booking shree-unisex-salon
+    RT-->>Owner: A1 Rohan haircut Sat 6pm ₹300 - reply A1 yes or A1 no
+    Owner->>Hub: A1 yes
     Hub->>RT: Confirm hold A1
-    Hub-->>Cust: Confirmed ✅ (allowlisted numbers only)
+    Hub-->>Cust: Confirmed (allowlisted numbers only)
 ```
 
 </details>
