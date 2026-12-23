@@ -699,3 +699,172 @@ def test_readback_time_not_price_both_unknown_and_1_eq_300_updates_spec(
     llms = rt_client.get("/s/shree-salon/llms.txt").text
     assert "Haircut (Gents) [id=haircut, variant=Gents]: ₹300" in llms
     assert "Haircut (Gents) [id=haircut, variant=Gents]: ₹800" not in llms
+
+
+def test_independent_read_no_leak_voice_before_photo_and_session_lock(
+    tmp_path: Path,
+    sample_spec: ShopSpec,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SIGNBOARD_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SIGNBOARD_SHOPS_DIR", str(tmp_path / "shops"))
+    monkeypatch.setenv("RUNTIME_TOKEN", "rb3-tok")
+
+    from signboard import llm
+
+    # 1. Pre-photo voice note must survive photo arrival; extracted rules must NOT leak to answer_from_raw
+    leaky_spec = sample_spec.model_copy(update={"owner_rules_text": "EXTRACTED_SPEC_RULE_LEAK"})
+    monkeypatch.setattr(extract, "extract_shop_spec", lambda _img: leaky_spec)
+    monkeypatch.setattr(
+        extract,
+        "extract_voice_rules",
+        lambda _aud, mime_type=None: extract.VoiceNoteRules(
+            transcript="RAW_VOICE_TRANSCRIPT_TEXT",
+            rules_text="EXTRACTED_VOICE_RULE_LEAK",
+            open_questions=[],
+        ),
+    )
+
+    seen_rules_for_gen: list[str] = []
+
+    def fake_gen(spec, owner_rules_text, failures=None, fast=False):
+        seen_rules_for_gen.append(owner_rules_text)
+        return SAMPLE_RULES_SOURCE
+
+    monkeypatch.setattr(rules_gen, "generate_rules", fake_gen)
+
+    raw_prompts: list[str] = []
+
+    def fake_json_call(prompt, schema, image=None, fast=False):
+        if image is not None:
+            raw_prompts.append(prompt)
+            return readback._AnswerBatch(
+                answers=[
+                    readback.ReadbackAnswer(question_id="q1", answer="₹300", price_inr=300, available=True)
+                ]
+            )
+        return readback._QuestionBatch(
+            questions=[
+                readback.ReadbackQuestion(
+                    id="q1",
+                    question="What is Haircut (Gents)?",
+                    service_id="haircut",
+                    variant="Gents",
+                    when_iso=_next_saturday_iso(18, 0),
+                    category="pricing",
+                )
+            ]
+        )
+
+    monkeypatch.setattr(llm, "json_call", fake_json_call)
+
+    rt_app = create_runtime_app(db_path=tmp_path / "rt.db", shops_dir=tmp_path / "rt_shops")
+    rt_client = TestClient(rt_app)
+    monkeypatch.setattr(
+        pipe_mod.httpx,
+        "put",
+        lambda url, **kw: rt_client.put(url.replace("http://127.0.0.1:8801", ""), **kw),
+    )
+
+    # Patch answer_from_published and generate_readback_questions so real answer_from_raw runs with 1 question
+    monkeypatch.setattr(
+        readback,
+        "generate_readback_questions",
+        lambda spec, **kw: [
+            readback.ReadbackQuestion(
+                id="q1",
+                question="What is Haircut (Gents)?",
+                service_id="haircut",
+                variant="Gents",
+                when_iso=_next_saturday_iso(18, 0),
+                category="pricing",
+            )
+        ],
+    )
+    monkeypatch.setattr(
+        readback,
+        "answer_from_published",
+        lambda qs, spec, rules_path=None, **kw: [
+            readback.ReadbackAnswer(question_id=q.id, answer="₹300", price_inr=300, available=True, source="published")
+            for q in qs
+        ],
+    )
+
+    hub_app = create_hub_app(
+        runtime_url="http://127.0.0.1:8801",
+        runtime_token="rb3-tok",
+        staging_fn=lambda _s, _r: StagingReport(
+            provider="local",
+            checks=[CheckResult(name="exact_service_quotes", passed=True, detail="ok")],
+            failures=[],
+        ),
+    )
+    engine = hub_app.state.engine
+
+    # Voice note BEFORE photo
+    r_v = engine.handle_message("owner-vfirst", audio_bytes=b"OggS-voice", audio_mime="audio/ogg")
+    assert "Now send one photo" in r_v["replies"][0]
+
+    # Photo arrives -> must NOT overwrite voice rules
+    r_p = engine.handle_message("owner-vfirst", image_bytes=b"fake-png")
+    assert r_p["state"] == "confirm_reading"
+    sess = engine.get_session("owner-vfirst")
+    assert "EXTRACTED_VOICE_RULE_LEAK" in sess.owner_rules_text
+    assert "EXTRACTED_SPEC_RULE_LEAK" in sess.owner_rules_text
+    assert sess.voice_transcript == "RAW_VOICE_TRANSCRIPT_TEXT"
+
+    engine.handle_message("owner-vfirst", text="1")
+    r_live = engine.handle_message("owner-vfirst", text="TYPED_OWNER_RULE")
+    assert r_live["state"] == "live"
+    assert "EXTRACTED_VOICE_RULE_LEAK" in seen_rules_for_gen[-1]
+    assert "TYPED_OWNER_RULE" in seen_rules_for_gen[-1]
+
+    # Raw prompt received voice transcript + typed owner text, NEVER extracted rules
+    assert len(raw_prompts) == 1
+    assert "RAW_VOICE_TRANSCRIPT_TEXT" in raw_prompts[0]
+    assert "TYPED_OWNER_RULE" in raw_prompts[0]
+    assert "EXTRACTED_SPEC_RULE_LEAK" not in raw_prompts[0]
+    assert "EXTRACTED_VOICE_RULE_LEAK" not in raw_prompts[0]
+
+    # 2. Concurrent photo + voice note serialized by per-session lock (never overlap or lose data)
+    overlap_guard = {"active": 0, "max_active": 0}
+    guard_lock = threading.Lock()
+
+    def slow_extract_spec(_img):
+        with guard_lock:
+            overlap_guard["active"] += 1
+            overlap_guard["max_active"] = max(overlap_guard["max_active"], overlap_guard["active"])
+        time.sleep(0.08)
+        with guard_lock:
+            overlap_guard["active"] -= 1
+        return leaky_spec
+
+    def slow_extract_voice(_aud, mime_type=None):
+        with guard_lock:
+            overlap_guard["active"] += 1
+            overlap_guard["max_active"] = max(overlap_guard["max_active"], overlap_guard["active"])
+        time.sleep(0.08)
+        with guard_lock:
+            overlap_guard["active"] -= 1
+        return extract.VoiceNoteRules(
+            transcript="CONCURRENT_VOICE",
+            rules_text="CONCURRENT_RULE",
+            open_questions=[],
+        )
+
+    monkeypatch.setattr(extract, "extract_shop_spec", slow_extract_spec)
+    monkeypatch.setattr(extract, "extract_voice_rules", slow_extract_voice)
+
+    t1 = threading.Thread(target=engine.handle_message, args=("owner-race",), kwargs={"image_bytes": b"png"})
+    t2 = threading.Thread(target=engine.handle_message, args=("owner-race",), kwargs={"audio_bytes": b"OggS"})
+    t1.start()
+    t2.start()
+    t1.join(timeout=5.0)
+    t2.join(timeout=5.0)
+
+    assert overlap_guard["max_active"] == 1
+    race_sess = engine.get_session("owner-race")
+    assert race_sess.spec is not None
+    assert race_sess.voice_transcript == "CONCURRENT_VOICE"
+    assert "CONCURRENT_RULE" in race_sess.owner_rules_text
+    assert race_sess.state == "confirm_reading"

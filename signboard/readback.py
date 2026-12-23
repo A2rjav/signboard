@@ -666,7 +666,7 @@ def run_readback_test(
         questions,
         image_bytes=image_bytes,
         voice_transcript=voice_transcript or spec.voice_transcript,
-        owner_rules_text=owner_rules_text or spec.owner_rules_text,
+        owner_rules_text=owner_rules_text,
     )
     published_answers = answer_from_published(
         questions,

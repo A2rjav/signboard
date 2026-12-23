@@ -112,6 +112,19 @@ def parse_numbered_answers(
     return {}, list(range(1, total + 1))
 
 
+def _merge_text_lines(existing: str, addition: str) -> str:
+    """Merge non-empty rule/transcript snippets without overwriting or duplicating lines."""
+    cur = (existing or "").strip()
+    add = (addition or "").strip()
+    if not add:
+        return cur
+    if not cur:
+        return add
+    if add in cur:
+        return cur
+    return f"{cur}\n{add}"
+
+
 def _parse_owner_price_answer(text: str) -> int | None:
     """Parse an INR amount from an owner's direct answer to a price question (never from a clock time)."""
     marked = readback._extract_int_inr(text)
@@ -187,6 +200,7 @@ class OwnerSession:
     voice_transcript: str = ""
     open_questions: list[str] = field(default_factory=list)
     owner_rules_text: str = ""
+    raw_owner_text: str = ""
     rules_source: str = ""
     last_report: StagingReport | None = None
     last_readback: ReadbackReport | None = None
@@ -194,6 +208,7 @@ class OwnerSession:
     runtime_url: str | None = None
     pending_questions: list[str] = field(default_factory=list)
     pending_readback: list[ReadbackDisagreement] = field(default_factory=list)
+    lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
 
 
 class ConversationEngine:
@@ -367,7 +382,7 @@ class ConversationEngine:
                 sess.spec,
                 image_bytes=sess.image_bytes,
                 voice_transcript=sess.voice_transcript,
-                owner_rules_text=sess.owner_rules_text,
+                owner_rules_text=sess.raw_owner_text,
                 open_questions=sess.open_questions,
             )
         if get_settings().readback_enabled:
@@ -378,7 +393,7 @@ class ConversationEngine:
                 rules_path=rpath,
                 image_bytes=sess.image_bytes,
                 voice_transcript=sess.voice_transcript,
-                owner_rules_text=sess.owner_rules_text,
+                owner_rules_text=sess.raw_owner_text,
                 open_questions=sess.open_questions,
             )
         return None
@@ -506,6 +521,30 @@ class ConversationEngine:
             media_url=media_label,
         )
         sess = self.get_session(owner_id)
+        with sess.lock:
+            return self._handle_message_locked(
+                sess,
+                owner_id=owner_id,
+                clean_text=clean_text,
+                image_bytes=image_bytes,
+                audio_bytes=audio_bytes,
+                audio_mime=audio_mime,
+                is_demo=is_demo,
+                slug_override=slug_override,
+            )
+
+    def _handle_message_locked(
+        self,
+        sess: OwnerSession,
+        *,
+        owner_id: str,
+        clean_text: str,
+        image_bytes: bytes | None,
+        audio_bytes: bytes | None,
+        audio_mime: str | None,
+        is_demo: bool,
+        slug_override: str | None,
+    ) -> dict[str, Any]:
         replies: list[str] = []
 
         # Allow short-code booking approval/decline ('A1 yes' / 'A1 no') from any state
@@ -530,9 +569,24 @@ class ConversationEngine:
             replies.append(self._decide_pending_booking(owner_id, decision, target, target_rt))
             return {"state": sess.state, "replies": replies}
 
+        vn_result = None
+        if audio_bytes is not None:
+            vn_result = extract.extract_voice_rules(audio_bytes, mime_type=audio_mime)
+            sess.voice_transcript = _merge_text_lines(sess.voice_transcript, vn_result.transcript)
+            for oq in vn_result.open_questions:
+                if oq and oq not in sess.open_questions:
+                    sess.open_questions.append(oq)
+            voice_rules = vn_result.rules_text.strip() or vn_result.transcript.strip()
+            sess.owner_rules_text = _merge_text_lines(sess.owner_rules_text, voice_rules)
+
         if image_bytes is not None:
             spec = extract.extract_shop_spec(image_bytes)
-            updates: dict[str, Any] = {"owner_whatsapp": owner_id}
+            merged_rules = _merge_text_lines(sess.owner_rules_text, spec.owner_rules_text or "")
+            updates: dict[str, Any] = {
+                "owner_whatsapp": owner_id,
+                "owner_rules_text": merged_rules,
+                "voice_transcript": sess.voice_transcript or spec.voice_transcript,
+            }
             if is_demo and not spec.is_demo:
                 updates["is_demo"] = True
             if slug_override and slug_override.strip():
@@ -540,7 +594,9 @@ class ConversationEngine:
             spec = spec.model_copy(update=updates)
             sess.spec = spec
             sess.image_bytes = image_bytes
-            sess.owner_rules_text = spec.owner_rules_text or ""
+            sess.owner_rules_text = merged_rules
+            if clean_text:
+                sess.raw_owner_text = _merge_text_lines(sess.raw_owner_text, clean_text)
             sess.state = "confirm_reading"
             self.register_shop_owner(spec.slug, owner_id)
             self.bus.update_pipeline(
@@ -553,31 +609,45 @@ class ConversationEngine:
                 },
             )
             replies.append(self._reply(owner_id, extract.reading_message(spec)))
-            return {"state": sess.state, "replies": replies, "spec": spec.model_dump()}
+            out: dict[str, Any] = {"state": sess.state, "replies": replies, "spec": spec.model_dump()}
+            if vn_result is not None:
+                out["voice_rules"] = vn_result.model_dump()
+            return out
 
         if audio_bytes is not None:
-            vn = extract.extract_voice_rules(audio_bytes, mime_type=audio_mime)
-            sess.voice_transcript = vn.transcript
-            sess.open_questions = list(vn.open_questions)
-            combined = vn.rules_text.strip() or vn.transcript.strip()
+            assert vn_result is not None
+            combined = vn_result.rules_text.strip() or vn_result.transcript.strip()
             if sess.spec is not None:
-                sess.spec = sess.spec.model_copy(update={"voice_transcript": vn.transcript})
-                sess.owner_rules_text = f"{sess.owner_rules_text}\n{combined}".strip() if sess.owner_rules_text else combined
-                if sess.state in ("confirm_reading", "awaiting_rules", "answering_questions"):
+                sess.spec = sess.spec.model_copy(
+                    update={
+                        "voice_transcript": sess.voice_transcript,
+                        "owner_rules_text": sess.owner_rules_text,
+                    }
+                )
+                if sess.state in ("awaiting_rules", "answering_questions"):
                     sess.state = "awaiting_rules"
                     clean_text = sess.owner_rules_text
+                elif sess.state == "confirm_reading":
+                    replies.append(
+                        self._reply(
+                            owner_id,
+                            f"Heard voice note: {vn_result.transcript}\nRules saved. Reply 1 to approve the price list reading (or e.g. 2=200 to fix).",
+                        )
+                    )
+                    return {"state": sess.state, "replies": replies, "voice_rules": vn_result.model_dump()}
                 else:
-                    replies.append(self._reply(owner_id, f"Heard voice note: {vn.transcript}\nRules: {combined}"))
-                    return {"state": sess.state, "replies": replies, "voice_rules": vn.model_dump()}
+                    replies.append(
+                        self._reply(owner_id, f"Heard voice note: {vn_result.transcript}\nRules: {combined}")
+                    )
+                    return {"state": sess.state, "replies": replies, "voice_rules": vn_result.model_dump()}
             else:
-                sess.owner_rules_text = combined
                 replies.append(
                     self._reply(
                         owner_id,
                         f"Heard your rules: {combined}\nNow send one photo of your price list to continue.",
                     )
                 )
-                return {"state": sess.state, "replies": replies, "voice_rules": vn.model_dump()}
+                return {"state": sess.state, "replies": replies, "voice_rules": vn_result.model_dump()}
 
         if sess.state in ("new", "awaiting_photo"):
             if clean_text in ("1", "2"):
@@ -625,8 +695,12 @@ class ConversationEngine:
 
         if sess.state == "awaiting_rules":
             assert sess.spec is not None
-            rules_text = "" if clean_text in ("0", "none", "no") else clean_text
-            sess.owner_rules_text = rules_text
+            if audio_bytes is None:
+                typed_rule = "" if clean_text.lower() in ("0", "none", "no") else clean_text
+                if typed_rule:
+                    sess.raw_owner_text = _merge_text_lines(sess.raw_owner_text, typed_rule)
+                    sess.owner_rules_text = _merge_text_lines(sess.owner_rules_text, typed_rule)
+            rules_text = sess.owner_rules_text
             chairs_match = re.search(
                 r"(?:chairs\s*[:=]\s*(\d+)|(\d+)\s*chairs?)",
                 rules_text,
@@ -704,6 +778,7 @@ class ConversationEngine:
                             else clarification
                         )
                         sess.owner_rules_text = combined_rules
+                        sess.raw_owner_text = _merge_text_lines(sess.raw_owner_text, clarification)
                         sess.spec = sess.spec.model_copy(update={"owner_rules_text": combined_rules})
                         sess.pending_readback = [pending_rb[idx - 1] for idx in remaining_idxs]
                     else:
@@ -746,6 +821,7 @@ class ConversationEngine:
                 else clarification_text
             )
             sess.owner_rules_text = combined_rules
+            sess.raw_owner_text = _merge_text_lines(sess.raw_owner_text, clarification_text)
             sess.spec = sess.spec.model_copy(update={"owner_rules_text": combined_rules})
             # Clear open questions once the owner answers them
             sess.open_questions = []
@@ -797,6 +873,7 @@ class ConversationEngine:
                             else qa_text
                         )
                         sess.owner_rules_text = combined_rules
+                        sess.raw_owner_text = _merge_text_lines(sess.raw_owner_text, qa_text)
                         sess.spec = sess.spec.model_copy(update={"owner_rules_text": combined_rules})
                         sess.pending_questions = [pending_qs[idx - 1] for idx in remaining_idxs]
                     q_lines = "\n".join(
@@ -826,6 +903,7 @@ class ConversationEngine:
                 else qa_text
             )
             sess.owner_rules_text = combined_rules
+            sess.raw_owner_text = _merge_text_lines(sess.raw_owner_text, qa_text)
             sess.spec = sess.spec.model_copy(update={"owner_rules_text": combined_rules})
             rules_source, report = pipeline.run_rules_and_staging(
                 sess.spec,
@@ -908,6 +986,7 @@ class ConversationEngine:
                     )
                     return {"state": sess.state, "replies": replies}
                 sess.spec = new_spec
+                sess.raw_owner_text = _merge_text_lines(sess.raw_owner_text, clean_text)
                 sess.rules_source = rules_source
                 sess.last_report = report
                 rb = self._run_readback_if_configured(sess)
