@@ -23,17 +23,46 @@ from signboard.models import (
     ReadbackDisagreement,
     ReadbackQuestion,
     ReadbackReport,
+    Service,
     ShopSpec,
+    slugify,
 )
 from signboard.runtime import rules_worker
 from signboard.runtime.pages import build_json_ld, render_llms_txt
 
 IST = timezone(timedelta(hours=5, minutes=30))
 _WEEKDAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+_WEEKDAY_SHORT_MAP: dict[str, int] = {
+    "mon": 0,
+    "monday": 0,
+    "tue": 1,
+    "tues": 1,
+    "tuesday": 1,
+    "wed": 2,
+    "wednesday": 2,
+    "thu": 3,
+    "thur": 3,
+    "thurs": 3,
+    "thursday": 3,
+    "fri": 4,
+    "friday": 4,
+    "sat": 5,
+    "saturday": 5,
+    "sun": 6,
+    "sunday": 6,
+}
 
 
-class _QuestionBatch(BaseModel):
-    questions: list[ReadbackQuestion] = Field(default_factory=list)
+class _PickedBookingSlot(BaseModel):
+    service_id: str
+    variant: str | None = None
+    weekday: str
+    time: str
+    why: str = ""
+
+
+class _PickedSlotBatch(BaseModel):
+    picks: list[_PickedBookingSlot] = Field(default_factory=list)
 
 
 class _AnswerBatch(BaseModel):
@@ -56,147 +85,255 @@ def _parse_hhmm(value: str, fallback: tuple[int, int]) -> tuple[int, int]:
     return int(m.group(1)), int(m.group(2))
 
 
-def _default_tricky_questions(
+def format_time_12h(dt: datetime) -> str:
+    """Format a datetime's time as 'h:mm am/pm' (e.g. '6:00 pm')."""
+    return dt.strftime("%I:%M %p").lstrip("0").lower()
+
+
+def render_booking_question(service_name: str, variant: str | None, when_dt: datetime) -> str:
+    """Render a concrete booking request question in the fixed Item 1 form."""
+    svc_label = f"{service_name} ({variant})" if variant else service_name
+    weekday = _WEEKDAY_NAMES[when_dt.weekday()]
+    time_str = format_time_12h(when_dt)
+    return f"Can I book {svc_label} on {weekday} at {time_str}, and what is the total price?"
+
+
+def _parse_weekday(raw_weekday: str) -> int | None:
+    key = (raw_weekday or "").strip().lower()
+    if key in _WEEKDAY_SHORT_MAP:
+        return _WEEKDAY_SHORT_MAP[key]
+    for name, idx in _WEEKDAY_SHORT_MAP.items():
+        if name in key:
+            return idx
+    return None
+
+
+def _parse_time_hm(raw_time: str) -> tuple[int, int] | None:
+    txt = (raw_time or "").strip().lower()
+    m12 = re.match(r"^(\d{1,2})(?::(\d{2}))?\s*(am|pm)$", txt)
+    if m12:
+        h = int(m12.group(1))
+        m = int(m12.group(2) or 0)
+        if not (1 <= h <= 12 and 0 <= m < 60):
+            return None
+        hh = h % 12 + (12 if m12.group(3) == "pm" else 0)
+        return hh, m
+    m24 = re.match(r"^(\d{1,2}):(\d{2})$", txt)
+    if m24:
+        h = int(m24.group(1))
+        m = int(m24.group(2))
+        if not (0 <= h <= 23 and 0 <= m < 60):
+            return None
+        return h, m
+    return None
+
+
+def _match_spec_service(spec: ShopSpec, raw_service_id: str) -> Service | None:
+    key = (raw_service_id or "").strip().lower()
+    if not key:
+        return None
+    slug_key = slugify(key)
+    for svc in spec.services:
+        if svc.id.lower() == key or svc.id.lower() == slug_key or svc.name.lower() == key:
+            return svc
+    return None
+
+
+def _match_service_variant(svc: Service, raw_variant: str | None) -> tuple[bool, str | None]:
+    cleaned = (raw_variant or "").strip()
+    if cleaned.lower() in ("", "none", "null", "n/a"):
+        cleaned = ""
+    if not svc.variants:
+        return True, None
+    if not cleaned:
+        return True, svc.variants[0].name
+    c_low = cleaned.lower()
+    for var in svc.variants:
+        if var.name.lower() == c_low:
+            return True, var.name
+    for var in svc.variants:
+        if c_low in var.name.lower() or var.name.lower() in c_low:
+            return True, var.name
+    return False, None
+
+
+def _build_question_from_slot(
     spec: ShopSpec,
-    owner_rules_text: str = "",
-    open_questions: list[str] | None = None,
-    count: int = 10,
-) -> list[ReadbackQuestion]:
-    """Deterministic tricky customer questions (used directly or as fallback when LLM unavailable)."""
-    questions: list[ReadbackQuestion] = []
+    service_id: str,
+    variant: str | None,
+    weekday: int,
+    hour: int,
+    minute: int,
+    *,
+    why: str = "",
+) -> ReadbackQuestion | None:
+    svc = _match_spec_service(spec, service_id)
+    if svc is None:
+        return None
+    ok_var, canon_var = _match_service_variant(svc, variant)
+    if not ok_var:
+        return None
+    when_dt = _next_weekday_dt(weekday, hour, minute)
+    q_text = render_booking_question(svc.name, canon_var, when_dt)
+    if _has_price_or_surcharge_leak(q_text):
+        return None
+    return ReadbackQuestion(
+        id="q",
+        question=q_text,
+        service_id=svc.id,
+        variant=canon_var,
+        when_iso=when_dt.isoformat(),
+        category="booking",
+        why=why,
+    )
+
+
+def _deterministic_anchor_and_fallback_questions(
+    spec: ShopSpec,
+) -> tuple[list[ReadbackQuestion], list[ReadbackQuestion]]:
+    """Build mandatory anchor questions (closed days, opening, last half hour) and fallback extras."""
+    if not spec.services:
+        return [], []
+
     open_h, open_m = _parse_hhmm(spec.hours.open, (10, 0))
     close_h, close_m = _parse_hhmm(spec.hours.close, (20, 0))
+    open_day_wd = 5 if 5 not in spec.hours.closed_days else next(
+        (wd for wd in range(7) if wd not in spec.hours.closed_days),
+        5,
+    )
+    alt_open_wd = next(
+        (wd for wd in (0, 2, 3, 4, 6, 1) if wd not in spec.hours.closed_days and wd != open_day_wd),
+        open_day_wd,
+    )
 
-    # Pick an open weekday and a Saturday (if open)
-    sat_dt = _next_weekday_dt(5, 18, 0)
-    open_day = sat_dt if 5 not in spec.hours.closed_days else _next_weekday_dt(0, 18, 0)
-    if open_day.weekday() in spec.hours.closed_days:
-        for wd in range(7):
-            if wd not in spec.hours.closed_days:
-                open_day = _next_weekday_dt(wd, min(open_h + 2, 18), 0)
-                break
+    s0 = spec.services[0]
+    v0 = s0.variants[0].name if s0.variants else None
 
-    def _add(q: str, *, service_id: str | None = None, variant: str | None = None, when_iso: str | None = None, category: str = "pricing") -> None:
-        if len(questions) >= count:
-            return
-        qid = f"q{len(questions) + 1}"
-        questions.append(
-            ReadbackQuestion(
-                id=qid,
-                question=q,
-                service_id=service_id,
-                variant=variant,
-                when_iso=when_iso,
-                category=category,
+    anchors: list[ReadbackQuestion] = []
+    # 1. One question per closed day found in spec's hours
+    for cd in spec.hours.closed_days:
+        if 0 <= cd < 7:
+            q = _build_question_from_slot(
+                spec,
+                s0.id,
+                v0,
+                cd,
+                min(open_h + 1, 12),
+                0,
+                why="Card closed day",
             )
-        )
+            if q:
+                anchors.append(q)
 
-    # 1. Primary service on Saturday 6 pm
-    if spec.services:
-        s0 = spec.services[0]
-        v0 = s0.variants[0].name if s0.variants else None
-        lbl = f"{s0.name} ({v0})" if v0 else s0.name
-        _add(
-            f"What is the price of {lbl} on {_WEEKDAY_NAMES[open_day.weekday()]} at 6:00 PM?",
-            service_id=s0.id,
-            variant=v0,
-            when_iso=open_day.replace(hour=18, minute=0).isoformat(),
-            category="pricing",
-        )
+    # 2. One at opening time
+    q_open = _build_question_from_slot(
+        spec,
+        s0.id,
+        v0,
+        open_day_wd,
+        open_h,
+        open_m,
+        why="Opening time",
+    )
+    if q_open:
+        anchors.append(q_open)
 
-    # 2. Evening surcharge boundary (after 7 pm if shop stays open past 19:00)
-    if spec.services and close_h >= 20:
-        s0 = spec.services[0]
-        v0 = s0.variants[0].name if s0.variants else None
-        lbl = f"{s0.name} ({v0})" if v0 else s0.name
-        late_dt = open_day.replace(hour=19, minute=0)
-        _add(
-            f"How much is {lbl} at 7:00 PM on {_WEEKDAY_NAMES[open_day.weekday()]}?",
-            service_id=s0.id,
-            variant=v0,
-            when_iso=late_dt.isoformat(),
-            category="evening_rule",
-        )
+    # 3. One in the last half hour before closing
+    base_day = datetime(2026, 1, 1, close_h, close_m, tzinfo=IST)
+    last_half_dt = base_day - timedelta(minutes=30)
+    if last_half_dt.date() != base_day.date():
+        last_half_dt = datetime(2026, 1, 1, 0, 0, tzinfo=IST)
+    q_last_half = _build_question_from_slot(
+        spec,
+        s0.id,
+        v0,
+        open_day_wd,
+        last_half_dt.hour,
+        last_half_dt.minute,
+        why="Last half hour before closing",
+    )
+    if q_last_half:
+        anchors.append(q_last_half)
 
-    # 3. Combo vs single service check
+    # Fallback extras (so deterministic questions alone always produce >= 5 and cover key boundaries)
+    extras: list[ReadbackQuestion] = []
+
+    def _add_extra(
+        service_id: str,
+        variant: str | None,
+        weekday: int,
+        hour: int,
+        minute: int,
+        why: str,
+    ) -> None:
+        q = _build_question_from_slot(spec, service_id, variant, weekday, hour, minute, why=why)
+        if q:
+            extras.append(q)
+
+    # 15 minutes after printed closing
+    after_close_dt = base_day + timedelta(minutes=15)
+    if after_close_dt.date() == base_day.date():
+        _add_extra(s0.id, v0, open_day_wd, after_close_dt.hour, after_close_dt.minute, "15 min after closing")
+
+    # Second variant (or second service) at 6:00 pm
+    if len(s0.variants) > 1:
+        _add_extra(s0.id, s0.variants[1].name, open_day_wd, 18, 0, "Second variant at 6:00 pm")
+    _add_extra(s0.id, v0, open_day_wd, 18, 0, "Evening boundary 6:00 pm")
+    _add_extra(s0.id, v0, open_day_wd, 18, 30, "Evening boundary 6:30 pm")
+
+    # Combo service if present
     combo = next((s for s in spec.services if "combo" in s.name.lower() or "+" in s.name), None)
     if combo is not None:
-        v_c = combo.variants[0].name if combo.variants else None
-        _add(
-            f"What is the price of {combo.name} compared to booking single services separately?",
-            service_id=combo.id,
-            variant=v_c,
-            when_iso=open_day.replace(hour=12, minute=0).isoformat(),
-            category="combo",
+        _add_extra(
+            combo.id,
+            combo.variants[0].name if combo.variants else None,
+            open_day_wd,
+            14,
+            0,
+            "Combo service",
         )
 
-    # 4. Second variant or second service
-    if spec.services and len(spec.services[0].variants) > 1:
-        s0 = spec.services[0]
-        v1 = s0.variants[1].name
-        _add(
-            f"What is the exact price for {s0.name} ({v1}) during normal daytime hours?",
-            service_id=s0.id,
-            variant=v1,
-            when_iso=open_day.replace(hour=12, minute=0).isoformat(),
-            category="pricing",
-        )
+    # Sunday check if Sunday wasn't in card's closed_days
+    if 6 not in spec.hours.closed_days:
+        _add_extra(s0.id, v0, 6, 11, 0, "Sunday daytime check")
 
-    # 5. Closed day check
-    if spec.hours.closed_days:
-        cd = spec.hours.closed_days[0]
-        closed_dt = _next_weekday_dt(cd, min(open_h + 2, 16), 0)
-        _add(
-            f"Is the shop open on {_WEEKDAY_NAMES[cd]} at 12:00 PM?",
-            when_iso=closed_dt.isoformat(),
-            category="hours",
-        )
-
-    # 6. Last slot of the day (fits before close)
-    dur0 = spec.services[0].duration_min if spec.services else 30
-    close_dt = open_day.replace(hour=close_h, minute=close_m, second=0, microsecond=0)
-    last_slot_dt = close_dt - timedelta(minutes=dur0)
-    _add(
-        f"What is the last slot available for {spec.services[0].name if spec.services else 'a service'} before closing at {spec.hours.close}?",
-        service_id=spec.services[0].id if spec.services else None,
-        when_iso=last_slot_dt.isoformat(),
-        category="last_slot",
-    )
-
-    # 7. After-closing refusal check
-    after_close_dt = close_dt + timedelta(minutes=30)
-    _add(
-        f"Can I book at {after_close_dt.strftime('%H:%M')} (after closing)?",
-        when_iso=after_close_dt.isoformat(),
-        category="hours",
-    )
-
-    # 8. Open questions from voice note / rules (always included)
-    for oq in open_questions or []:
-        if oq.strip():
-            _add(oq.strip(), category="voice_open_question")
-
-    # 9. Additional services from the card until we hit `count`
+    # Other services / variants
+    daytime_slots = [(11, 0), (15, 0), (16, 0), (19, 0), (12, 0), (17, 0)]
+    slot_idx = 0
     for svc in spec.services[1:]:
-        if len(questions) >= count:
-            break
-        vname = svc.variants[0].name if svc.variants else None
-        lbl = f"{svc.name} ({vname})" if vname else svc.name
-        _add(
-            f"What is the listed price for {lbl} on {_WEEKDAY_NAMES[open_day.weekday()]} afternoon?",
-            service_id=svc.id,
-            variant=vname,
-            when_iso=open_day.replace(hour=15, minute=0).isoformat(),
-            category="pricing",
-        )
+        vars_to_check = [v.name for v in svc.variants] if svc.variants else [None]
+        for vname in vars_to_check:
+            h, m = daytime_slots[slot_idx % len(daytime_slots)]
+            wd = open_day_wd if slot_idx % 2 == 0 else alt_open_wd
+            _add_extra(svc.id, vname, wd, h, m, f"Service coverage: {svc.name}")
+            slot_idx += 1
 
-    # 10. Capacity / chair count
-    _add(
-        "How many customers can be served at the same time (chairs/slots)?",
-        when_iso=open_day.replace(hour=15, minute=0).isoformat(),
-        category="capacity",
-    )
-    return _ensure_open_questions(questions, open_questions, count)
+    # Additional time slots on primary service in case shop has only 1 service
+    for h, m in ((12, 0), (14, 30), (16, 30), (19, 0), (19, 15)):
+        _add_extra(s0.id, v0, alt_open_wd, h, m, "Additional time slot")
+
+    return anchors, extras
+
+
+def _dedupe_and_finalize_questions(
+    questions: list[ReadbackQuestion],
+    cap: int,
+) -> list[ReadbackQuestion]:
+    seen: set[tuple[str, str, str]] = set()
+    out: list[ReadbackQuestion] = []
+    for q in questions:
+        key = (
+            (q.service_id or "").lower(),
+            (q.variant or "").lower(),
+            (q.when_iso or ""),
+        )
+        if key in seen:
+            continue
+        seen.add(key)
+        out.append(q.model_copy(update={"id": f"q{len(out) + 1}"}))
+        if len(out) >= cap:
+            break
+    return out
 
 
 def _has_price_or_surcharge_leak(text: str) -> bool:
@@ -218,33 +355,6 @@ def _has_price_or_surcharge_leak(text: str) -> bool:
     return False
 
 
-def _ensure_open_questions(
-    questions: list[ReadbackQuestion],
-    open_questions: list[str] | None,
-    count: int,
-) -> list[ReadbackQuestion]:
-    """Guarantee all voice-note open questions are included and assign sequential q1..qN IDs."""
-    open_clean = [oq.strip() for oq in (open_questions or []) if oq and oq.strip()]
-    result = list(questions)
-    existing_lower = [q.question.strip().lower() for q in result]
-    for oq in open_clean:
-        oq_low = oq.lower()
-        if not any(oq_low in eq or eq in oq_low for eq in existing_lower):
-            result.append(ReadbackQuestion(id="oq", question=oq, category="voice_open_question"))
-            existing_lower.append(oq_low)
-
-    if len(result) > count:
-        open_items = [q for q in result if q.category == "voice_open_question"]
-        other_items = [q for q in result if q.category != "voice_open_question"]
-        keep_others = max(0, count - len(open_items))
-        result = other_items[:keep_others] + open_items
-
-    return [
-        q.model_copy(update={"id": f"q{idx}"})
-        for idx, q in enumerate(result, start=1)
-    ]
-
-
 def generate_readback_questions(
     spec: ShopSpec,
     owner_rules_text: str = "",
@@ -254,69 +364,73 @@ def generate_readback_questions(
     count: int = 10,
     use_llm: bool = True,
 ) -> list[ReadbackQuestion]:
-    """Generate 8-10 tricky customer questions testing prices, evening rules, combos, and last slots."""
-    base_questions = _default_tricky_questions(
-        spec,
-        owner_rules_text="",
-        open_questions=open_questions,
-        count=count,
-    )
-    if not use_llm:
-        return base_questions
+    """Generate 8-10 concrete booking request questions (bounded 8..10 when LLM runs, >=5 on fallback)."""
+    cap = max(1, min(int(count), 10))
+    anchors, extras = _deterministic_anchor_and_fallback_questions(spec)
+    min_deterministic = min(cap, max(5, min(8, cap)))
 
-    open_clean = [oq.strip() for oq in (open_questions or []) if oq and oq.strip()]
-    open_set_low = {oq.lower() for oq in open_clean}
+    if not use_llm or not spec.services:
+        return _dedupe_and_finalize_questions(anchors + extras, cap=max(len(anchors), min_deterministic))[:cap]
 
-    def _is_valid_question(q: ReadbackQuestion) -> bool:
-        q_txt = (q.question or "").strip()
-        if not q_txt:
-            return False
-        if q.category == "voice_open_question" or q_txt.lower() in open_set_low:
-            return True
-        return not _has_price_or_surcharge_leak(q_txt)
+    services_no_prices = [
+        {
+            "service_id": s.id,
+            "name": s.name,
+            "variants": [v.name for v in s.variants],
+        }
+        for s in spec.services
+    ]
+    closed_names = [_WEEKDAY_NAMES[d] for d in spec.hours.closed_days if 0 <= d < 7]
+    owner_words_parts = [p.strip() for p in (voice_transcript, owner_rules_text) if p and p.strip()]
+    owner_words = "\n".join(owner_words_parts) or "(none provided)"
 
-    prompt = f"""You are writing {count} tricky customer test questions to verify a local shop's published prices and rules BEFORE going live.
-Shop: {spec.name} ({spec.area}, {spec.city})
-Hours: {spec.hours.open}-{spec.hours.close}
-Services (names only, no hints): {[s.name for s in spec.services]}
-Open questions from voice note: {open_clean}
+    prompt = f"""Pick {cap} concrete booking test slots to verify a local shop's published booking rules and prices BEFORE going live.
 
-STRICT RULE: Questions may name services and times, but MUST NOT contain any rupee amount, price, or surcharge figure (never write ₹, Rs, INR, or extra charge numbers).
-Cover tricky cases: Saturday 6 pm price, evening surcharge boundary (e.g. 7:00 PM), combo vs single service, closed day, last slot of the day, after-closing refusal, variants (e.g. Gents/Ladies, Short/Long), and include any open questions from the voice note.
-Return exactly {count} concise questions with ids q1..q{count}. Include service_id, variant, and when_iso (IST +05:30) where relevant."""
+Shop: {spec.name}
+Card printed hours: {spec.hours.open} to {spec.hours.close} (24h)
+Card printed closed days: {closed_names or ['None']}
+Services and variants (names only, NO prices):
+{json.dumps(services_no_prices, indent=2, ensure_ascii=False)}
+
+Owner's own words (voice transcript / typed rules):
+{owner_words}
+
+Instructions:
+Return a list of tuples `(service_id, variant, weekday, time, why)` where `service_id` is from the list above, `variant` is one of that service's variants (or null if none), `weekday` is e.g. "Saturday", and `time` is 24h "HH:MM" (e.g. "18:00").
+Do NOT write question prose or rupee amounts. Pick boundary cases:
+1. Exactly at any time the owner mentioned AND just after it (for example, "6 baje" / "after 6 pm" -> pick 18:00 AND 18:30).
+2. The last booking / closing slot the owner mentioned (e.g. 20:30 if owner mentioned 8:30 pm).
+3. 15 minutes after the card's printed closing time ({spec.hours.close}).
+4. Every day named as closed by the card OR by the owner.
+5. A combo service (if listed) and a variant pair (both variants of a multi-variant service).
+"""
+    picked_qs: list[ReadbackQuestion] = []
     try:
-        batch = llm.json_call(prompt=prompt, schema=_QuestionBatch, fast=True)
-        raw_qs = list(batch.questions)[:count]
-        valid_qs = [q for q in raw_qs if _is_valid_question(q)]
-        dropped = len(raw_qs) - len(valid_qs)
-        if dropped > 0 and len(valid_qs) < count:
-            need_more = count - len(valid_qs)
-            regen_prompt = f"""Write {need_more} replacement customer test questions for {spec.name} ({[s.name for s in spec.services]}).
-DO NOT include any rupee amount, price number, or surcharge figure anywhere in the question text. Only ask about services, times, availability, or capacity."""
-            try:
-                regen_batch = llm.json_call(prompt=regen_prompt, schema=_QuestionBatch, fast=True)
-                seen_q = {q.question.strip().lower() for q in valid_qs}
-                for rq in regen_batch.questions:
-                    if len(valid_qs) >= count:
-                        break
-                    if _is_valid_question(rq) and rq.question.strip().lower() not in seen_q:
-                        valid_qs.append(rq)
-                        seen_q.add(rq.question.strip().lower())
-            except Exception:
-                pass
-        if len(valid_qs) < min(count, 8):
-            seen_q = {q.question.strip().lower() for q in valid_qs}
-            for bq in base_questions:
-                if len(valid_qs) >= count:
-                    break
-                if bq.question.strip().lower() not in seen_q:
-                    valid_qs.append(bq)
-                    seen_q.add(bq.question.strip().lower())
-        if valid_qs:
-            return _ensure_open_questions(valid_qs, open_questions, count)
+        batch = llm.json_call(prompt=prompt, schema=_PickedSlotBatch, fast=True)
+        for pick in batch.picks:
+            wd = _parse_weekday(pick.weekday)
+            hm = _parse_time_hm(pick.time)
+            if wd is None or hm is None:
+                continue
+            q = _build_question_from_slot(
+                spec,
+                pick.service_id,
+                pick.variant,
+                wd,
+                hm[0],
+                hm[1],
+                why=(pick.why or "").strip(),
+            )
+            if q is not None:
+                picked_qs.append(q)
     except Exception:
-        pass
-    return base_questions
+        picked_qs = []
+
+    combined = _dedupe_and_finalize_questions(anchors + picked_qs, cap=cap)
+    target_min = min(cap, 8 if picked_qs else max(5, min(8, cap)))
+    if len(combined) < target_min:
+        combined = _dedupe_and_finalize_questions(combined + extras, cap=cap)
+    return combined[:cap]
 
 
 def answer_from_raw(
@@ -829,8 +943,8 @@ def run_readback_test(
 
     questions = generate_readback_questions(
         spec,
-        owner_rules_text="",
-        voice_transcript="",
+        owner_rules_text=owner_rules_text,
+        voice_transcript=voice_transcript,
         open_questions=open_questions,
         count=count,
     )

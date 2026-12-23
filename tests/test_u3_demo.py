@@ -539,20 +539,37 @@ def test_readback_no_voice_fallback_and_question_leak_guard(
 
     def fake_json_call(prompt: str, schema: Any, image: Any = None, fast: bool = False) -> Any:
         captured_prompts.append(prompt)
-        if schema.__name__ == "_QuestionBatch":
-            if len([p for p in captured_prompts if "replacement" in p.lower()]) == 0:
-                return readback._QuestionBatch(
-                    questions=[
-                        readback.ReadbackQuestion(id="q1", question="Is Haircut (Gents) ₹300 on Saturday 6pm?", service_id="haircut", variant="Gents", category="pricing"),
-                        readback.ReadbackQuestion(id="q2", question="Does after 7pm add Rs 50 extra?", category="evening_rule"),
-                        readback.ReadbackQuestion(id="q3", question="What is the price of Haircut (Gents) on Saturday at 6:00 PM?", service_id="haircut", variant="Gents", category="pricing"),
-                        readback.ReadbackQuestion(id="q4", question="How much is Beard Trim on Monday at 3:00 PM?", service_id="beard-trim", category="pricing"),
-                    ]
-                )
-            return readback._QuestionBatch(
-                questions=[
-                    readback.ReadbackQuestion(id="q5", question="What is the price of Hair Spa (Short) on Saturday?", service_id="hair-spa", variant="Short", category="pricing"),
-                    readback.ReadbackQuestion(id="q6", question="Is the shop open on Tuesday at 12:00 PM?", category="hours"),
+        if schema.__name__ == "_PickedSlotBatch":
+            return readback._PickedSlotBatch(
+                picks=[
+                    readback._PickedBookingSlot(
+                        service_id="haircut",
+                        variant="Ladies",
+                        weekday="Saturday",
+                        time="18:00",
+                        why="Boundary at 6 pm",
+                    ),
+                    readback._PickedBookingSlot(
+                        service_id="haircut",
+                        variant="Ladies",
+                        weekday="Saturday",
+                        time="18:30",
+                        why="After 6 pm",
+                    ),
+                    readback._PickedBookingSlot(
+                        service_id="nonexistent-service",
+                        variant=None,
+                        weekday="Monday",
+                        time="12:00",
+                        why="Should be dropped by spec validation",
+                    ),
+                    readback._PickedBookingSlot(
+                        service_id="hair-spa",
+                        variant="Short",
+                        weekday="Sunday",
+                        time="11:00",
+                        why="Sunday check",
+                    ),
                 ]
             )
         return readback._AnswerBatch(answers=[])
@@ -561,21 +578,30 @@ def test_readback_no_voice_fallback_and_question_leak_guard(
 
     qs = readback.generate_readback_questions(
         spec_with_leak,
-        owner_rules_text="SECRET_EXTRACTED_₹50_RULE",
-        voice_transcript="SECRET_TRANSCRIPT",
+        owner_rules_text="Shaam 6 baje ke baad 50 extra",
+        voice_transcript="Sunday band rehta hai",
         open_questions=["Does the ₹50 evening charge apply to combos?"],
-        count=8,
+        count=10,
         use_llm=True,
     )
-    # Prompt to question writer must not carry extracted rules
-    assert "SECRET_EXTRACTED_₹50_RULE" not in captured_prompts[0]
-    assert "SECRET_TRANSCRIPT" not in captured_prompts[0]
-    # Offending leaked questions dropped; clean time/service questions kept; voice open_question always included
+    # Prompt sees owner's own words + card hours + service names, NEVER prices or extracted spec.owner_rules_text
+    assert "Shaam 6 baje ke baad 50 extra" in captured_prompts[0]
+    assert "Sunday band rehta hai" in captured_prompts[0]
+    assert "EXTRACTED_RULE_999" not in captured_prompts[0]
+    assert "300" not in captured_prompts[0]
+    assert "500" not in captured_prompts[0]
+    assert "1200" not in captured_prompts[0]
+    # All questions follow fixed concrete booking template, no rupee figures, invalid service dropped
     q_texts = [q.question for q in qs]
-    assert not any("₹300" in t or "Rs 50" in t for t in q_texts)
-    assert "What is the price of Haircut (Gents) on Saturday at 6:00 PM?" in q_texts
-    assert "What is the price of Hair Spa (Short) on Saturday?" in q_texts
-    assert "Does the ₹50 evening charge apply to combos?" in q_texts
+    assert len(qs) <= 10 and len(qs) >= 5
+    assert all(t.startswith("Can I book ") and t.endswith(", and what is the total price?") for t in q_texts)
+    assert not any("₹" in t or "Rs" in t or "nonexistent" in t for t in q_texts)
+    assert any("Haircut (Ladies) on Saturday at 6:00 pm" in t for t in q_texts)
+    assert any("Haircut (Ladies) on Saturday at 6:30 pm" in t for t in q_texts)
+    # Deterministic anchors always included: closed day (Tuesday), opening (10:00 am), last half hour (7:30 pm)
+    assert any("on Tuesday at" in t for t in q_texts)
+    assert any("at 10:00 am" in t for t in q_texts)
+    assert any("at 7:30 pm" in t for t in q_texts)
 
     # run_readback_test without voice_transcript does NOT fall back to spec.voice_transcript
     seen_raw_vt: list[str] = []

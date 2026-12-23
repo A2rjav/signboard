@@ -117,11 +117,12 @@ class Booking(BaseModel):
 
 class ReadbackQuestion(BaseModel):
     id: str
-    question: str
+    question: str = ""
     service_id: str | None = None
     variant: str | None = None
     when_iso: str | None = None
-    category: str = "pricing"
+    category: str = "booking"
+    why: str = ""
 
 
 class ReadbackAnswer(BaseModel):
