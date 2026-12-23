@@ -323,3 +323,101 @@ def test_u5_item2_item_numbers_stay_stable_and_header_counts_stay_correct(
     r_close2 = client.post("/api/mirror/send", data={"owner_id": "own-stable2", "text": "2=closed"})
     assert r_close2.json()["state"] == "live"
 
+
+def test_u5_item3_checking_notice_sent_before_model_call_and_staging(
+    tmp_path: Path,
+    sample_spec: ShopSpec,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from signboard.hub import whatsapp
+
+    monkeypatch.setenv("SIGNBOARD_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SIGNBOARD_SHOPS_DIR", str(tmp_path / "shops"))
+    monkeypatch.setenv("RUNTIME_TOKEN", "u5-item3-tok")
+
+    rt_app = create_runtime_app(db_path=tmp_path / "rt.db", shops_dir=tmp_path / "rt_shops")
+    rt_client = TestClient(rt_app)
+    monkeypatch.setattr(
+        pipe_mod.httpx,
+        "put",
+        lambda url, **kw: rt_client.put(url.replace("http://127.0.0.1:8801", ""), **kw),
+    )
+    monkeypatch.setattr(extract, "extract_shop_spec", lambda _img: sample_spec)
+
+    events: list[str] = []
+    orig_send = whatsapp.send
+
+    def spy_send(to: str, text: str, media_url: str | None = None, bus: Any = None) -> dict[str, Any]:
+        if "Checking your prices and rules" in text:
+            events.append("checking_notice_sent")
+        return orig_send(to, text, media_url=media_url, bus=bus)
+
+    monkeypatch.setattr(whatsapp, "send", spy_send)
+
+    def spy_rules_gen(spec: ShopSpec, owner_rules_text: str, **kw: Any) -> str:
+        events.append("rules_gen_called")
+        return build_rules_source(spec)
+
+    monkeypatch.setattr(rules_gen, "generate_rules", spy_rules_gen)
+
+    def spy_staging(_s: ShopSpec, _r: str) -> StagingReport:
+        events.append("staging_called")
+        return StagingReport(
+            provider="local",
+            checks=[CheckResult(name="exact_service_quotes", passed=True, detail="ok")],
+            failures=[],
+        )
+
+    def spy_rb(spec: ShopSpec, **kw: Any) -> Any:
+        events.append("readback_called")
+        q = ReadbackQuestion(id="q1", question="Can I book Haircut (Gents) on Saturday at 6:00 pm, and what is the total price?")
+        ans = ReadbackAnswer(question_id="q1", available=True, total_price_inr=300, reason="Rs 300")
+        return readback.compare_readback_answers([q], [ans], [ans])
+
+    hub_app = create_hub_app(
+        runtime_url="http://127.0.0.1:8801",
+        runtime_token="u5-item3-tok",
+        staging_fn=spy_staging,
+        readback_fn=spy_rb,
+    )
+    client = TestClient(hub_app)
+
+    client.post("/api/mirror/send", data={"owner_id": "own-notice", "text": ""}, files={"file": ("c.png", b"png", "image/png")})
+    client.post("/api/mirror/send", data={"owner_id": "own-notice", "text": "1"})
+    events.clear()
+    r = client.post("/api/mirror/send", data={"owner_id": "own-notice", "text": "Tuesday closed"})
+    assert r.json()["state"] == "live"
+    assert events == [
+        "checking_notice_sent",
+        "rules_gen_called",
+        "staging_called",
+        "readback_called",
+    ]
+
+    # Voice note in awaiting_rules also sends the checking notice BEFORE extract_voice_rules
+    monkeypatch.setattr(
+        extract,
+        "extract_voice_rules",
+        lambda *a, **kw: (
+            events.append("voice_model_called"),
+            extract.VoiceNoteRules(transcript="Tuesday band", rules_text="Tuesday closed"),
+        )[1],
+    )
+    client.post("/api/mirror/send", data={"owner_id": "own-notice-vn", "text": ""}, files={"file": ("c.png", b"png", "image/png")})
+    client.post("/api/mirror/send", data={"owner_id": "own-notice-vn", "text": "1"})
+    events.clear()
+    r_vn = client.post(
+        "/api/mirror/send",
+        data={"owner_id": "own-notice-vn", "text": ""},
+        files={"file": ("vn.ogg", b"OggS\x00\x02", "audio/ogg")},
+    )
+    assert r_vn.json()["state"] == "live"
+    assert events == [
+        "checking_notice_sent",
+        "voice_model_called",
+        "rules_gen_called",
+        "staging_called",
+        "readback_called",
+    ]
+
+

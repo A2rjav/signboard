@@ -690,6 +690,18 @@ class ConversationEngine:
         sess.pending_readback_batch = list(batch)
         return self._reply(owner_id, msg)
 
+    _CHECKING_NOTICE = (
+        "Checking your prices and rules against the card and your voice note. This can take a minute."
+    )
+
+    def _send_checking_notice_once(self, owner_id: str, *, already_sent: bool = False) -> bool:
+        if already_sent:
+            return True
+        if self._readback_fn is not None or get_settings().readback_enabled:
+            self._reply(owner_id, self._CHECKING_NOTICE)
+            return True
+        return False
+
     def _finish_after_staging(
         self,
         sess: OwnerSession,
@@ -698,14 +710,11 @@ class ConversationEngine:
         *,
         touched_ids: set[str] | None = None,
         live_update: tuple[str, int] | None = None,
+        notice_sent: bool = False,
     ) -> dict[str, Any]:
         """Run read-back (catching outages for RETRY) and either ask disagreements or promote live."""
         assert sess.spec is not None
-        if self._readback_fn is not None or get_settings().readback_enabled:
-            self._reply(
-                owner_id,
-                "Checking your prices and rules against the card and your voice note. This can take a minute.",
-            )
+        self._send_checking_notice_once(owner_id, already_sent=notice_sent)
         try:
             rb = self._run_readback_if_configured(sess, touched_ids=touched_ids)
         except Exception as exc:
@@ -774,6 +783,7 @@ class ConversationEngine:
         """Rerun staging/read-back from saved session inputs after a transient model outage."""
         assert sess.spec is not None
         live_update = sess.pending_live_update
+        notice_sent = self._send_checking_notice_once(owner_id)
         if sess.retry_staging_pending or sess.last_report is None or not sess.rules_source:
             res = self._run_staging_safe(sess, owner_id, sess.owner_rules_text)
             if res is None:
@@ -810,6 +820,7 @@ class ConversationEngine:
             sess.last_report,
             touched_ids=touched,
             live_update=live_update,
+            notice_sent=notice_sent,
         )
 
     def _latest_rules_path(self, slug: str) -> Path | None:
@@ -1207,6 +1218,7 @@ class ConversationEngine:
         slug_override: str | None,
     ) -> dict[str, Any]:
         replies: list[str] = []
+        checking_notice_sent = False
 
         # Allow short-code booking approval/decline ('A1 yes' / 'A1 no') from any state
         sc_parsed = parse_short_code_decision(clean_text) if (clean_text and image_bytes is None and audio_bytes is None) else None
@@ -1253,6 +1265,8 @@ class ConversationEngine:
 
         vn_result = None
         if audio_bytes is not None:
+            if sess.spec is not None and sess.state in ("awaiting_rules", "answering_questions"):
+                checking_notice_sent = self._send_checking_notice_once(owner_id, already_sent=checking_notice_sent)
             try:
                 vn_result = extract.extract_voice_rules(audio_bytes, mime_type=audio_mime)
             except Exception as exc:
@@ -1449,6 +1463,7 @@ class ConversationEngine:
                 update={"owner_rules_text": rules_text, "chairs": max(1, new_chairs)}
             )
 
+            checking_notice_sent = self._send_checking_notice_once(owner_id, already_sent=checking_notice_sent)
             staged = self._run_staging_safe(sess, owner_id, rules_text)
             if staged is None:
                 return {"state": sess.state, "replies": [self.bus.snapshot()["mirror_log"][-1]["text"]]}
@@ -1478,7 +1493,7 @@ class ConversationEngine:
                 )
                 return {"state": sess.state, "replies": replies}
 
-            return self._finish_after_staging(sess, owner_id, report)
+            return self._finish_after_staging(sess, owner_id, report, notice_sent=checking_notice_sent)
 
         if sess.state == "answering_readback":
             assert sess.spec is not None
@@ -1586,6 +1601,7 @@ class ConversationEngine:
 
             # Clear open questions once the owner answers them, regenerate rules, and re-quote ONLY touched items
             sess.open_questions = []
+            checking_notice_sent = self._send_checking_notice_once(owner_id, already_sent=checking_notice_sent)
             staged = self._run_staging_safe(sess, owner_id, sess.owner_rules_text)
             if staged is None:
                 return {"state": sess.state, "replies": [self.bus.snapshot()["mirror_log"][-1]["text"]]}
@@ -1608,7 +1624,13 @@ class ConversationEngine:
                     if (sess.last_readback is not None and sess.last_readback.questions)
                     else None
                 )
-                return self._finish_after_staging(sess, owner_id, report, touched_ids=touched)
+                return self._finish_after_staging(
+                    sess,
+                    owner_id,
+                    report,
+                    touched_ids=touched,
+                    notice_sent=checking_notice_sent,
+                )
 
             # Re-quote ONLY the changed questions against the regenerated rules
             rpath = self._latest_rules_path(sess.spec.slug)
@@ -1743,6 +1765,7 @@ class ConversationEngine:
             sess.owner_rules_text = combined_rules
             sess.raw_owner_text = _merge_text_lines(sess.raw_owner_text, qa_text)
             sess.spec = sess.spec.model_copy(update={"owner_rules_text": combined_rules})
+            checking_notice_sent = self._send_checking_notice_once(owner_id, already_sent=checking_notice_sent)
             staged = self._run_staging_safe(sess, owner_id, combined_rules)
             if staged is None:
                 return {"state": sess.state, "replies": [self.bus.snapshot()["mirror_log"][-1]["text"]]}
@@ -1757,7 +1780,7 @@ class ConversationEngine:
                 )
                 return {"state": sess.state, "replies": replies}
 
-            return self._finish_after_staging(sess, owner_id, report)
+            return self._finish_after_staging(sess, owner_id, report, notice_sent=checking_notice_sent)
 
         if sess.state == "live":
             assert sess.spec is not None
@@ -1810,6 +1833,7 @@ class ConversationEngine:
                 )
                 prev_spec = sess.spec
                 sess.spec = new_spec
+                checking_notice_sent = self._send_checking_notice_once(owner_id, already_sent=checking_notice_sent)
                 staged = self._run_staging_safe(sess, owner_id, sess.owner_rules_text)
                 if staged is None:
                     sess.spec = prev_spec
@@ -1840,6 +1864,7 @@ class ConversationEngine:
                     report,
                     touched_ids=touched,
                     live_update=(label, amount),
+                    notice_sent=checking_notice_sent,
                 )
 
             replies.append(
