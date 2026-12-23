@@ -22,6 +22,9 @@ FAVICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
 
 
 def _load_env() -> None:
+    # Tests set SIGNBOARD_SKIP_DOTENV=1 so a developer's local .env cannot change their outcome.
+    if os.environ.get("SIGNBOARD_SKIP_DOTENV", "").strip() == "1":
+        return
     env_path = PROJECT_ROOT / ".env"
     if env_path.exists():
         load_dotenv(env_path, override=False)

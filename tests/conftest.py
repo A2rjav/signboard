@@ -2,9 +2,35 @@
 
 from __future__ import annotations
 
+import os
+
 import pytest
 
+os.environ["SIGNBOARD_SKIP_DOTENV"] = "1"  # must be set before signboard.config is imported
+
 from signboard.models import Hours, Service, ShopSpec, Variant
+
+
+# Values a developer keeps in a local .env must not leak into the tests: python-dotenv does not
+# override a variable that is already set, so blanking them here keeps every run identical to a
+# fresh clone with no .env (and guarantees no real model or Twilio call is made).
+_LOCAL_ONLY_ENV = (
+    "GEMINI_API_KEY",
+    "OWNER_WHATSAPP_TO",
+    "TWILIO_ACCOUNT_SID",
+    "TWILIO_AUTH_TOKEN",
+    "TWILIO_WHATSAPP_FROM",
+    "WHATSAPP_CUSTOMER_ALLOWLIST",
+    "PUBLIC_BASE_URL",
+    "HUB_PUBLIC_URL",
+    "RUNTIME_PUBLIC_URL",
+)
+
+
+@pytest.fixture(autouse=True)
+def _no_local_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    for name in _LOCAL_ONLY_ENV:
+        monkeypatch.setenv(name, "")
 
 
 @pytest.fixture
