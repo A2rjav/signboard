@@ -55,7 +55,7 @@
     .float-slow { animation: floatSlow 5.6s ease-in-out infinite; }
     .float-mid  { animation: floatMid 4.4s ease-in-out infinite; }
     .float-fast { animation: floatFast 3.8s ease-in-out infinite; }
-    .pulse-ring { animation: pulseRing 3s ease-out infinite; transform-origin: 960px 215px; }
+    .pulse-ring { animation: pulseRing 3s ease-out infinite; }
     .dash-flow  { stroke-dasharray: 8 10; animation: dashFlow 1.8s linear infinite; }
     .dash-slow  { stroke-dasharray: 6 12; animation: dashFlow 3.2s linear infinite; }
     .blink      { animation: blinkDot 1.6s ease-in-out infinite; }
@@ -139,8 +139,10 @@
   </g>
 
   <!-- Central Floating Dual-Reader Prism / Check Cube -->
+  <g transform="translate(888, 215)">
+    <circle cx="0" cy="0" r="56" fill="none" stroke="#F5A511" stroke-width="1.4" stroke-opacity="0.4" class="pulse-ring"/>
+  </g>
   <g class="float-mid">
-    <circle cx="888" cy="215" r="56" fill="none" stroke="#F5A511" stroke-width="1.2" stroke-opacity="0.35" class="pulse-ring"/>
     <g transform="translate(830, 148)" filter="url(#cardShadow)">
       <!-- Isometric 3D cube -->
       <polygon points="58,0 116,32 58,64 0,32" fill="#F5B316" fill-opacity="0.92" stroke="#261711" stroke-width="2"/>
@@ -172,10 +174,12 @@
   </g>
 
   <!-- Floating Owner Reply Chip -->
-  <g class="float-mid" transform="translate(760, 314)" filter="url(#cardShadow)">
-    <rect x="0" y="0" width="166" height="44" rx="12" fill="#0B5C4B" stroke="#6EE7A8" stroke-opacity="0.6" stroke-width="1.5"/>
-    <text x="16" y="18" font-family="ui-monospace, Menlo, monospace" font-size="9" fill="#A7F3D0">OWNER REPLY</text>
-    <text x="16" y="34" font-family="-apple-system, 'Segoe UI', Arial, sans-serif" font-size="13.5" font-weight="700" fill="#FFFFFF">"A1 yes" · Confirmed</text>
+  <g transform="translate(760, 314)">
+    <g class="float-mid" filter="url(#cardShadow)">
+      <rect x="0" y="0" width="186" height="44" rx="12" fill="#0B5C4B" stroke="#6EE7A8" stroke-opacity="0.6" stroke-width="1.5"/>
+      <text x="16" y="18" font-family="ui-monospace, Menlo, monospace" font-size="9" fill="#A7F3D0">OWNER REPLY</text>
+      <text x="16" y="34" font-family="-apple-system, 'Segoe UI', Arial, sans-serif" font-size="13.5" font-weight="700" fill="#FFFFFF">"A1 yes" · Confirmed</text>
+    </g>
   </g>
 
   <!-- Left 3D Painted Signboard Title Block -->

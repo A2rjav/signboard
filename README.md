@@ -6,10 +6,10 @@
   <a href="https://github.com/A2rjav/signboard/compare/unthought-start...main">
     <img src="https://img.shields.io/badge/UNTHOUGHT_Round_2-Diff_unthought--start...main-F5A511?style=for-the-badge&logo=git&logoColor=261711&labelColor=3A2318" alt="UNTHOUGHT diff">
   </a>
-  <a href="#verification--tests">
+  <a href="#quickstart">
     <img src="https://img.shields.io/badge/Pytest-33%2F33_Passing-2E7D4F?style=for-the-badge&logo=pytest&logoColor=white&labelColor=1F140E" alt="33/33 tests passing">
   </a>
-  <a href="#unified-mcp--find_shops">
+  <a href="#walkthrough">
     <img src="https://img.shields.io/badge/MCP-2025--06--18-2DD4BF?style=for-the-badge&labelColor=1F140E" alt="MCP 2025-06-18">
   </a>
   <a href="#quickstart">
@@ -26,10 +26,10 @@
 </h3>
 
 <p align="center">
-  <a href="#architecture"><strong>3D Pipeline</strong></a> ·
-  <a href="#interactive-walkthrough"><strong>Interactive Walkthrough</strong></a> ·
-  <a href="#built-during-unthought"><strong>What's New (v2.0)</strong></a> ·
-  <a href="#evaluation"><strong>Evaluation</strong></a> ·
+  <a href="#3d-trust-pipeline"><strong>3D Pipeline</strong></a> ·
+  <a href="#walkthrough"><strong>Walkthrough</strong></a> ·
+  <a href="#built-during-unthought-unthought-startmain"><strong>What's New (v2.0)</strong></a> ·
+  <a href="#evaluation-20-real-rate-cards--pending-real-run"><strong>Evaluation</strong></a> ·
   <a href="#quickstart"><strong>Quickstart</strong></a> ·
   <a href="#disclosures--provenance"><strong>Disclosures</strong></a>
 </p>
@@ -44,15 +44,13 @@
 
 ---
 
-<a id="architecture"></a>
 ## 3D Trust Pipeline
 
 <p align="center">
   <img src="docs/readme/pipeline-3d.svg" alt="Signboard 2.0 3D Trust Pipeline" width="100%">
 </p>
 
-<details>
-<summary><strong>Explore the interactive Mermaid sequence diagram</strong> (click to expand)</summary>
+### Sequence Diagram
 
 ```mermaid
 sequenceDiagram
@@ -83,19 +81,13 @@ sequenceDiagram
     Hub-->>Cust: Confirmed (allowlisted numbers only)
 ```
 
-</details>
-
 <p align="center">
   <img src="docs/readme/divider.svg" width="100%" alt="">
 </p>
 
-<a id="interactive-walkthrough"></a>
-## Interactive Walkthrough
+## Walkthrough
 
-Click any module below to inspect real tool payloads, read-back diffs, and provenance outputs.
-
-<details>
-<summary><strong>1. Independent Read-Back Test — why it never grades itself</strong></summary>
+### 1. Independent Read-Back Test — why it never grades itself
 
 In v1, a single AI reading produced both the data and the checks — so misreading ₹300 as ₹800 still passed 10/10. In **Signboard 2.0**, verification is split across two separate readers in [`signboard/readback.py`](signboard/readback.py):
 
@@ -113,10 +105,7 @@ Reply with the right answer(s) to settle this and go live (e.g. '1=300' or plain
 
 Only once settled does the shop publish with `10/10 checked, approved by owner on <YYYY-MM-DD>`.
 
-</details>
-
-<details>
-<summary><strong>2. Unified <code>/mcp</code> &amp; <code>find_shops</code> — skips evening-surcharge shops live</strong></summary>
+### 2. Unified `/mcp` & `find_shops` — skips evening-surcharge shops live
 
 Connect once to `POST /mcp` (`2025-06-18`) — it exposes `find_shops(area, service, max_price, when)` alongside per-shop tools (`shop_slug`). It executes each shop's actual AST-checked `rules.py` at the requested datetime:
 
@@ -140,20 +129,14 @@ Connect once to `POST /mcp` (`2025-06-18`) — it exposes `find_shops(area, serv
 }
 ```
 
-</details>
-
-<details>
-<summary><strong>3. Short Codes, Hold Expiry &amp; Allowlisted Customer WhatsApp Updates</strong></summary>
+### 3. Short Codes, Hold Expiry & Allowlisted Customer WhatsApp Updates
 
 - Every booking receives a human-friendly short code (`A1`, `A2`, …) and an expiry timestamp (`BOOKING_HOLD_TTL_SECONDS`, default **`900` s / 15 min**; **`45` s** for demo video retakes).
 - Each shop maps to its own `owner_whatsapp`. Owners reply **`A1 yes`** or **`A1 no`** (or `1` / `2`).
 - Customers receive WhatsApp messages **only** for **`confirmed`** and **`expired`** — strictly gated by `WHATSAPP_CUSTOMER_ALLOWLIST`. Owners still see requested, declined, and expired alerts.
 - When a hold expires, the background loop in [`signboard/runtime/app.py`](signboard/runtime/app.py) releases the chair hold in SQLite and emits `booking_expired`.
 
-</details>
-
-<details>
-<summary><strong>4. The 5 Seeded Demo Shops (zero unearned "verified" badges)</strong></summary>
+### 4. The 5 Seeded Demo Shops (zero unearned "verified" badges)
 
 All 5 demo shops are synthetic, marked `is_demo=True`, and labelled **`Demo owner (team member)`**:
 
@@ -165,13 +148,10 @@ All 5 demo shops are synthetic, marked `is_demo=True`, and labelled **`Demo owne
 | `indiranagar-care-clinic` | Clinic | Indiranagar | Consultation ₹500 · Follow-up ₹300 · Closed Sun |
 | `indiranagar-study-hub` | Tuition | Indiranagar | Maths ₹400 · Science ₹350 · Closed Sun |
 
-</details>
-
 <p align="center">
   <img src="docs/readme/divider.svg" width="100%" alt="">
 </p>
 
-<a id="built-during-unthought"></a>
 ## Built during UNTHOUGHT (`unthought-start...main`)
 
 Compare every line built in this 48-hour buildathon against our 13 Dec baseline tag: **[`github.com/A2rjav/signboard/compare/unthought-start...main`](https://github.com/A2rjav/signboard/compare/unthought-start...main)**
@@ -192,7 +172,6 @@ Compare every line built in this 48-hour buildathon against our 13 Dec baseline 
   <img src="docs/readme/divider.svg" width="100%" alt="">
 </p>
 
-<a id="evaluation"></a>
 ## Evaluation (20 real rate cards — pending real run)
 
 We only publish **real runs** (failures included). No synthetic or estimated scores are committed here.
@@ -207,8 +186,6 @@ We only publish **real runs** (failures included). No synthetic or estimated sco
 python scripts/eval_cards.py --manifest eval_data/cards.jsonl --out eval_results
 ```
 
-<a id="verification--tests"></a>
-<a id="quickstart"></a>
 ## Quickstart
 
 ```bash
@@ -227,21 +204,17 @@ python scripts/reset_demo.py
 python scripts/run_local.py
 ```
 
-<details>
-<summary><strong>Environment variables (<code>.env</code> — never committed)</strong></summary>
+### Environment variables (`.env` — never committed)
 
 - **Core / LLM:** `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_MODEL_FAST`
 - **Signboard 2.0 flags:** `READBACK_ENABLED=1`, `BOOKING_HOLD_TTL_SECONDS=900` (`45` for demo), `WHATSAPP_CUSTOMER_ALLOWLIST=+91...,+91...`
 - **Twilio WhatsApp:** `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_WHATSAPP_FROM`, `OWNER_WHATSAPP_TO`
 - **Routing / tokens:** `HUB_URL`, `HUB_PUBLIC_URL`, `RUNTIME_URL`, `RUNTIME_PUBLIC_URL`, `RUNTIME_TOKEN`, `ADMIN_TOKEN`
 
-</details>
-
 <p align="center">
   <img src="docs/readme/divider.svg" width="100%" alt="">
 </p>
 
-<a id="disclosures--provenance"></a>
 ## Disclosures & Provenance
 
 - **Pre-existing code (13 Dec 2026):** Core FastAPI Hub/Runtime, AST-checked `rules.py` execution, SQLite `BEGIN IMMEDIATE` holds, 7-check contract suite, and local/sandbox adapters existed at tag `unthought-start` (commit `8a49785`, built for Agent Stack 48).
@@ -250,7 +223,6 @@ python scripts/run_local.py
 - **AI coding agents:** Parts of this codebase were drafted with AI coding agents under human review and test verification.
 - **No unearned verification:** Shops without explicit real-owner approval are anonymised and labelled `Demo owner (team member)`.
 
-<a id="license"></a>
 ## License
 
 MIT

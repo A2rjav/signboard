@@ -45,7 +45,8 @@
   <line x1="850" y1="175" x2="898" y2="175" stroke="#2DD4BF" stroke-width="2.5" class="flow"/>
 
   <!-- Stage 1 -->
-  <g class="bob1" transform="translate(40, 82)" filter="url(#drop)">
+  <g transform="translate(40, 82)">
+    <g class="bob1" filter="url(#drop)">
     <path d="M 8 184 L 222 184 L 234 196 L 20 196 Z" fill="#F5A511"/>
     <path d="M 222 0 L 234 12 L 234 196 L 222 184 Z" fill="#C2410C"/>
     <rect x="0" y="0" width="222" height="184" rx="12" fill="url(#layer1)" stroke="#F5A511" stroke-width="1.6"/>
@@ -56,10 +57,12 @@
     <text x="16" y="114" font-family="ui-monospace, Menlo, monospace" font-size="11.5" fill="#FFD27A">• Hinglish voice note</text>
     <text x="16" y="136" font-family="ui-monospace, Menlo, monospace" font-size="11.5" fill="#CDB3A1">• Non-blocking Twilio</text>
     <text x="16" y="158" font-family="ui-monospace, Menlo, monospace" font-size="10.5" fill="#A89080">  200 OK &lt; 100ms</text>
+    </g>
   </g>
 
   <!-- Stage 2 -->
-  <g class="bob2" transform="translate(328, 82)" filter="url(#drop)">
+  <g transform="translate(328, 82)">
+    <g class="bob2" filter="url(#drop)">
     <path d="M 8 184 L 222 184 L 234 196 L 20 196 Z" fill="#FB923C"/>
     <path d="M 222 0 L 234 12 L 234 196 L 222 184 Z" fill="#9A3412"/>
     <rect x="0" y="0" width="222" height="184" rx="12" fill="url(#layer2)" stroke="#FB923C" stroke-width="1.6"/>
@@ -70,10 +73,12 @@
     <text x="16" y="114" font-family="ui-monospace, Menlo, monospace" font-size="11.5" fill="#FED7AA">• AI #2: published data</text>
     <text x="16" y="136" font-family="ui-monospace, Menlo, monospace" font-size="11.5" fill="#FDBA74">• Diffs → owner Qs</text>
     <text x="16" y="158" font-family="ui-monospace, Menlo, monospace" font-size="10.5" fill="#FCA5A5">  8–10 tricky prompts</text>
+    </g>
   </g>
 
   <!-- Stage 3 -->
-  <g class="bob3" transform="translate(616, 82)" filter="url(#drop)">
+  <g transform="translate(616, 82)">
+    <g class="bob3" filter="url(#drop)">
     <path d="M 8 184 L 222 184 L 234 196 L 20 196 Z" fill="#2DD4BF"/>
     <path d="M 222 0 L 234 12 L 234 196 L 222 184 Z" fill="#0F766E"/>
     <rect x="0" y="0" width="222" height="184" rx="12" fill="url(#layer3)" stroke="#2DD4BF" stroke-width="1.6"/>
@@ -84,10 +89,12 @@
     <text x="16" y="114" font-family="ui-monospace, Menlo, monospace" font-size="11.5" fill="#99F6E4">• Skips peak surcharges</text>
     <text x="16" y="136" font-family="ui-monospace, Menlo, monospace" font-size="11.5" fill="#5EEAD4">• HTML + JSON-LD + llms</text>
     <text x="16" y="158" font-family="ui-monospace, Menlo, monospace" font-size="10.5" fill="#CCFBF1">  python -I sandboxed</text>
+    </g>
   </g>
 
   <!-- Stage 4 -->
-  <g class="bob4" transform="translate(904, 82)" filter="url(#drop)">
+  <g transform="translate(904, 82)">
+    <g class="bob4" filter="url(#drop)">
     <path d="M 8 184 L 222 184 L 234 196 L 20 196 Z" fill="#4ADE80"/>
     <path d="M 222 0 L 234 12 L 234 196 L 222 184 Z" fill="#166534"/>
     <rect x="0" y="0" width="222" height="184" rx="12" fill="url(#layer4)" stroke="#4ADE80" stroke-width="1.6"/>
@@ -98,5 +105,6 @@
     <text x="16" y="114" font-family="ui-monospace, Menlo, monospace" font-size="11.5" fill="#BBF7D0">• Allowlisted WA updates</text>
     <text x="16" y="136" font-family="ui-monospace, Menlo, monospace" font-size="11.5" fill="#86EFAC">• Expiry: 15m (45s demo)</text>
     <text x="16" y="158" font-family="ui-monospace, Menlo, monospace" font-size="10.5" fill="#DCFCE7">  Dated on all surfaces</text>
+    </g>
   </g>
 </svg>
