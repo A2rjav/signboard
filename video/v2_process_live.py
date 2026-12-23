@@ -496,7 +496,8 @@ def render_s3(target_dur: float, corner_png: Path, msgs: dict[str, str]) -> dict
     t_rb = ev["readback_wait_start"]
     t_live = ev["youre_live_shown"]
     t_pipe = ev.get("pipeline_track_shown", ev["end"])
-    t_end = min(t_pipe - 0.15, ev["end"])
+    # Cut before the 700ms smooth scroll to #hero-pipeline-track begins so the stationary, highlighted "You're live" frame holds cleanly
+    t_end = min(t_pipe - 1.0, t_live + 2.4, ev["end"])
 
     # Distribute S3 target_dur cleanly across 4 phases (phone framed at ~80% height, header always visible)
     s0_out = round(target_dur * 0.25, 2)  # Hinglish + photo -> 19 prices
@@ -745,7 +746,8 @@ def render_s4(target_dur: float, corner_png: Path, msgs: dict[str, str]) -> dict
     t_a2 = ev["a2_alert_shown"]
     t_exp = ev["a2_expired_shown"]
     t_ledger = ev.get("bookings_ledger_shown", ev["end"])
-    t_end = min(t_ledger - 0.15, ev["end"])
+    # Cut before the 650ms smooth scroll to #panel-bookings begins so the stationary, highlighted "A2: Hold expired" frame holds cleanly
+    t_end = min(t_ledger - 0.9, t_exp + 2.0, ev["end"])
 
     # Sub-segments of Hub recording (phone stays stationary, header always visible):
     seg0_end = min(ev["booking_2_requested"] - 0.2, t_a1_conf + 1.4)
