@@ -8,6 +8,7 @@ from pathlib import Path
 
 import httpx
 
+from signboard import state
 from signboard.config import get_settings
 from signboard.demo_shops import get_demo_shop_bundles
 from signboard.runtime.store import RuntimeStore
@@ -18,7 +19,10 @@ def reset_local_demo(
     db_path: Path | None = None,
     shops_dir: Path | None = None,
 ) -> dict:
-    """Reset local SQLite store and seed all 5 demo shops with zero bookings/holds."""
+    """Reset local SQLite store, clear stale remote state, and seed all 5 demo shops."""
+    state.clear_remote_deployment_state(
+        (db_path.parent / "state.json") if db_path is not None else None
+    )
     store = RuntimeStore(db_path=db_path, shops_dir=shops_dir)
     cleared_bookings = store.reset_all_bookings()
     seeded_slugs: list[str] = []

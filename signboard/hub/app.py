@@ -2793,9 +2793,10 @@ def _validate_twilio_request(request: Request, form_items: list[tuple[str, str]]
     path_qs = request.url.path + (f"?{request.url.query}" if request.url.query else "")
     candidates: list[str] = []
 
+    is_boxlite = os.environ.get("DEPLOY", "local").strip().lower() == "boxlite"
     hub_public = (
         os.environ.get("HUB_PUBLIC_URL")
-        or state.load_state().get("HUB_PUBLIC_URL")
+        or (state.load_state().get("HUB_PUBLIC_URL") if is_boxlite else None)
         or os.environ.get("HUB_URL")
         or ""
     ).strip().rstrip("/")
@@ -2890,7 +2891,10 @@ def create_hub_app(
 
     @app.get("/api/health")
     def api_health() -> dict[str, Any]:
-        st_data = state.load_state()
+        deploy_mode = os.environ.get("DEPLOY", "local").strip().lower()
+        is_boxlite = deploy_mode == "boxlite"
+        settings = get_settings()
+        st_data = state.load_state() if is_boxlite else {}
         snap = bus.snapshot()
         stages = (snap.get("pipeline") or {}).get("stages") or {}
         stg = stages.get("staging") or {}
@@ -2901,17 +2905,32 @@ def create_hub_app(
         staging_duration_s = stg.get("duration_s") or (persisted.duration_s if persisted else None)
         staging_fallback_reason = stg.get("fallback_reason") or (persisted.fallback_reason if persisted else None)
 
-        rt_url = (
-            os.environ.get("RUNTIME_PUBLIC_URL")
-            or st_data.get("RUNTIME_PUBLIC_URL")
-            or engine._rt_url()
-        ).strip().rstrip("/")
-        hub_pub = (
-            os.environ.get("HUB_PUBLIC_URL")
-            or st_data.get("HUB_PUBLIC_URL")
-            or os.environ.get("HUB_URL")
-            or get_settings().hub_url
-        ).strip().rstrip("/")
+        if is_boxlite:
+            rt_url = (
+                os.environ.get("RUNTIME_PUBLIC_URL")
+                or st_data.get("RUNTIME_PUBLIC_URL")
+                or engine._rt_url()
+            ).strip().rstrip("/")
+            hub_pub = (
+                os.environ.get("HUB_PUBLIC_URL")
+                or st_data.get("HUB_PUBLIC_URL")
+                or os.environ.get("HUB_URL")
+                or settings.hub_url
+            ).strip().rstrip("/")
+        else:
+            rt_url = (
+                os.environ.get("RUNTIME_PUBLIC_URL")
+                or os.environ.get("PUBLIC_BASE_URL")
+                or engine._runtime_url
+                or os.environ.get("RUNTIME_URL")
+                or f"http://{settings.runtime_host}:{settings.runtime_port}"
+            ).strip().rstrip("/")
+            hub_pub = (
+                os.environ.get("HUB_PUBLIC_URL")
+                or os.environ.get("HUB_URL")
+                or os.environ.get("PUBLIC_BASE_URL")
+                or f"http://{settings.hub_host}:{settings.hub_port}"
+            ).strip().rstrip("/")
 
         wk_shops = (st_data.get("wellknown") or {}).get("shops") or {}
         wk_demo = wk_shops.get("shree-unisex-salon")
@@ -2919,6 +2938,8 @@ def create_hub_app(
             first_val = next(iter(wk_shops.values()))
             wk_demo = first_val if isinstance(first_val, dict) else {}
         wk_stage = stages.get("wellknown") or {}
+        if not is_boxlite and os.environ.get("WELLKNOWN_SUBMIT", "0").strip() != "1":
+            wk_stage = {}
         agent_id = (wk_demo or {}).get("agent_id") or wk_stage.get("agent_id")
         handle = (wk_demo or {}).get("handle") or wk_stage.get("handle") or ("shree-unisex-salon" if agent_id else None)
         wk_status = (wk_demo or {}).get("status") or wk_stage.get("status")
@@ -2928,11 +2949,11 @@ def create_hub_app(
         sid = os.environ.get("TWILIO_ACCOUNT_SID", "").strip()
         tok = os.environ.get("TWILIO_AUTH_TOKEN", "").strip()
         from_num = os.environ.get("TWILIO_WHATSAPP_FROM", "").strip()
-        gem_key = (os.environ.get("GEMINI_API_KEY") or get_settings().gemini_api_key).strip()
+        gem_key = (os.environ.get("GEMINI_API_KEY") or settings.gemini_api_key).strip()
 
         return {
             "status": "ok",
-            "deploy_mode": os.environ.get("DEPLOY", "local").strip().lower(),
+            "deploy_mode": deploy_mode,
             "staging_mode": staging_mode,
             "staging_provider": staging_provider,
             "staging_duration_s": staging_duration_s,
@@ -3093,7 +3114,8 @@ def create_hub_app(
             caller_timestamps.append(now_ts)
 
         # Determine whether Wellknown filters exist or fall back to promoted runtime MCP URL
-        handles, agent_ids, _ = state.get_wellknown_filters()
+        is_boxlite = os.environ.get("DEPLOY", "local").strip().lower() == "boxlite"
+        handles, agent_ids, _ = state.get_wellknown_filters() if (is_boxlite or os.environ.get("WELLKNOWN_SUBMIT", "0").strip() == "1") else (set(), set(), {})
         use_wellknown = explicit_mcp is None and bool(handles or agent_ids)
         if not use_wellknown and explicit_mcp is None:
             promoted_mcp = ((bus.snapshot().get("pipeline") or {}).get("stages") or {}).get("promoted", {}).get("mcp_url")

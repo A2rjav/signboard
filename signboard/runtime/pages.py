@@ -115,15 +115,14 @@ def render_booking_page(
 
     summary_text = spec.checked_summary()
     trust_label = spec.display_trust_label()
+    badges: list[str] = [f'<span class="badge">{html.escape(summary_text or trust_label)}</span>']
+    if summary_text and trust_label not in summary_text:
+        badges.append(f'<span class="badge badge-muted">{html.escape(trust_label)}</span>')
     if wellknown_status:
-        badge_html = (
-            f'<span class="badge">{html.escape(trust_label)}</span>'
+        badges.append(
             f'<span class="badge badge-muted">Listed on Wellknown ({html.escape(wellknown_status)})</span>'
         )
-    else:
-        badge_html = f'<span class="badge">{html.escape(summary_text or trust_label)}</span>'
-        if summary_text and trust_label not in summary_text:
-            badge_html += f' <span class="badge badge-muted">{html.escape(trust_label)}</span>'
+    badge_html = " ".join(badges)
 
     categories: list[str] = []
     grouped_rows: dict[str, list[str]] = {}

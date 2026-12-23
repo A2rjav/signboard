@@ -416,3 +416,105 @@ def test_photo_from_different_owner_gets_numeric_slug_suffix(
     assert hub_app.state.engine.find_owner_for_shop("shree-salon") == "whatsapp:+911111111111"
     assert hub_app.state.engine.find_owner_for_shop("shree-salon-2") == "whatsapp:+912222222222"
     assert hub_app.state.engine.find_owner_for_shop("shree-salon-3") == "whatsapp:+913333333333"
+
+
+def test_local_health_ignores_stale_boxlite_and_wellknown_and_reset_clears(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from signboard import reset_demo, state
+
+    monkeypatch.setenv("SIGNBOARD_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SIGNBOARD_SHOPS_DIR", str(tmp_path / "shops"))
+    monkeypatch.setenv("RUNTIME_TOKEN", "loc-tok")
+    monkeypatch.setenv("ADMIN_TOKEN", "loc-adm")
+    monkeypatch.setenv("DEPLOY", "local")
+    monkeypatch.delenv("HUB_PUBLIC_URL", raising=False)
+    monkeypatch.delenv("RUNTIME_PUBLIC_URL", raising=False)
+    monkeypatch.delenv("PUBLIC_BASE_URL", raising=False)
+    monkeypatch.delenv("HUB_URL", raising=False)
+    monkeypatch.delenv("RUNTIME_URL", raising=False)
+    monkeypatch.delenv("WELLKNOWN_SUBMIT", raising=False)
+
+    # Write stale remote BoxLite + Wellknown state into state.json
+    state.update_state(
+        {
+            "RUNTIME_PUBLIC_URL": "https://8801-stale.proxy.boxlite.ai",
+            "HUB_PUBLIC_URL": "https://8800-stale.proxy.boxlite.ai",
+            "boxlite": {"runtime_box_id": "box_stale_rt", "hub_box_id": "box_stale_hub", "auto_stop": 0},
+            "wellknown": {
+                "api_key": "wk_live_keep_or_clear",
+                "shops": {
+                    "shree-unisex-salon": {
+                        "agent_id": "ag_stale_123",
+                        "handle": "shree-unisex-salon",
+                        "status": "live",
+                        "claimVerified": True,
+                    }
+                },
+                "handles": ["shree-unisex-salon"],
+                "agent_ids": ["ag_stale_123"],
+            },
+        }
+    )
+
+    monkeypatch.setenv("SIGNBOARD_SEED_DEMO", "1")
+    hub_app = create_hub_app()
+    client = TestClient(hub_app)
+
+    health = client.get("/api/health").json()
+    assert health["deploy_mode"] == "local"
+    assert health["runtime_url"] == "http://127.0.0.1:8801"
+    assert health["hub_url"] == "http://127.0.0.1:8800"
+    assert health["boxlite"] == {"runtime_box_id": None, "hub_box_id": None, "auto_stop": 0}
+    assert health["wellknown"] == {
+        "agent_id": None,
+        "handle": None,
+        "status": None,
+        "claim_verified": False,
+        "url": None,
+    }
+    assert "wellknown" not in client.get("/api/state").json()["pipeline"]["stages"]
+
+    # Explicit public URLs override local host:port when set
+    monkeypatch.setenv("HUB_PUBLIC_URL", "https://local-hub.ngrok.app")
+    monkeypatch.setenv("RUNTIME_PUBLIC_URL", "https://local-rt.ngrok.app")
+    health_pub = client.get("/api/health").json()
+    assert health_pub["hub_url"] == "https://local-hub.ngrok.app"
+    assert health_pub["runtime_url"] == "https://local-rt.ngrok.app"
+
+    # reset_demo clears stale remote state from state.json
+    reset_res = client.post("/api/demo/reset", headers={"X-Admin-Token": "loc-adm"})
+    assert reset_res.status_code == 200
+    after_state = state.load_state()
+    assert "RUNTIME_PUBLIC_URL" not in after_state
+    assert "HUB_PUBLIC_URL" not in after_state
+    assert "boxlite" not in after_state
+    assert not ((after_state.get("wellknown") or {}).get("shops"))
+
+    # reset_local_demo also clears stale state
+    state.update_state({"RUNTIME_PUBLIC_URL": "https://8801-stale.proxy.boxlite.ai", "boxlite": {"runtime_box_id": "x"}})
+    reset_demo.reset_local_demo(db_path=tmp_path / "signboard.db", shops_dir=tmp_path / "shops")
+    after_local = state.load_state()
+    assert "RUNTIME_PUBLIC_URL" not in after_local
+    assert "boxlite" not in after_local
+
+
+def test_booking_page_badge_keeps_checked_summary_with_wellknown_status(sample_spec: ShopSpec) -> None:
+    from signboard.runtime.pages import render_booking_page
+
+    checked_spec = sample_spec.model_copy(
+        update={
+            "checked_count": 10,
+            "checked_total": 10,
+            "approved_by_owner_on": "2026-12-23",
+            "verification_label": "Approved by owner on 2026-12-23",
+        }
+    )
+    html_out = render_booking_page(
+        checked_spec,
+        base_url="http://127.0.0.1:8801",
+        wellknown_status="live",
+    )
+    assert "10/10 checked, approved by owner on 2026-12-23" in html_out
+    assert "Listed on Wellknown (live)" in html_out

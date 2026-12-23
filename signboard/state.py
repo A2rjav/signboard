@@ -75,6 +75,36 @@ def update_state(patch: dict[str, Any]) -> dict[str, Any]:
         return save_state(merged)
 
 
+def clear_remote_deployment_state(path_override: Path | None = None) -> dict[str, Any]:
+    """Remove stale remote BoxLite / Wellknown deployment entries from state.json."""
+    target = path_override or state_path()
+    with _LOCK:
+        if not target.exists():
+            return {}
+        try:
+            current = json.loads(target.read_text(encoding="utf-8"))
+            if not isinstance(current, dict):
+                return {}
+        except (OSError, json.JSONDecodeError):
+            return {}
+        for key in ("RUNTIME_PUBLIC_URL", "HUB_PUBLIC_URL", "boxlite"):
+            current.pop(key, None)
+        wk = current.get("wellknown")
+        if isinstance(wk, dict):
+            for wk_key in ("shops", "handles", "agent_ids", "verify_tokens"):
+                wk.pop(wk_key, None)
+            if not wk:
+                current.pop("wellknown", None)
+        if path_override is None:
+            return save_state(current)
+        _atomic_write_text(
+            target,
+            json.dumps(current, indent=2, ensure_ascii=False),
+            prefix=".state_",
+        )
+        return current
+
+
 def record_wellknown_shop(slug: str, info: dict[str, Any]) -> dict[str, Any]:
     """Persist a Wellknown-registered shop record and its handle/id in data/state.json."""
     with _LOCK:

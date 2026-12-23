@@ -245,12 +245,21 @@ class ConversationEngine:
         self._notified_booking_ids: set[str] = set()
         self._notified_expired_ids: set[str] = set()
 
+    def _is_boxlite_mode(self) -> bool:
+        return os.environ.get("DEPLOY", "local").strip().lower() == "boxlite"
+
+    def _stored_runtime_url(self) -> str:
+        if not self._is_boxlite_mode():
+            return ""
+        return (state.load_state().get("RUNTIME_PUBLIC_URL") or "").strip()
+
     def _rt_url(self) -> str:
         return (
             self._runtime_url
             or os.environ.get("RUNTIME_PUBLIC_URL")
+            or os.environ.get("PUBLIC_BASE_URL")
             or os.environ.get("RUNTIME_URL")
-            or (state.load_state().get("RUNTIME_PUBLIC_URL") or "")
+            or self._stored_runtime_url()
             or get_settings().runtime_url
         ).rstrip("/")
 
@@ -788,7 +797,7 @@ class ConversationEngine:
                 return {"state": sess.state, "replies": replies}
             stored_rt = (
                 os.environ.get("RUNTIME_PUBLIC_URL")
-                or state.load_state().get("RUNTIME_PUBLIC_URL")
+                or self._stored_runtime_url()
                 or ""
             ).strip()
             target_rt = (sess.runtime_url or stored_rt or self._rt_url()).rstrip("/")
@@ -916,7 +925,7 @@ class ConversationEngine:
                     )
                 ]
                 if pending:
-                    stored_rt = (state.load_state().get("RUNTIME_PUBLIC_URL") or "").strip()
+                    stored_rt = self._stored_runtime_url()
                     target_rt = (sess.runtime_url or stored_rt or self._rt_url()).rstrip("/")
                     replies.append(
                         self._decide_pending_booking(owner_id, clean_text, pending[0], target_rt)
@@ -1297,7 +1306,7 @@ class ConversationEngine:
     def seed_demo_shop(self, *, clear_existing: bool = False) -> dict[str, Any]:
         """Populate the hub bus and demo-owner session with the seeded demo shop and Sandcovery report."""
         spec, rules_source, report = self._load_seeded_demo_bundle()
-        st_data = state.load_state()
+        st_data = state.load_state() if self._is_boxlite_mode() else {}
         rt_url = (
             os.environ.get("RUNTIME_PUBLIC_URL")
             or st_data.get("RUNTIME_PUBLIC_URL")
@@ -1354,7 +1363,7 @@ class ConversationEngine:
             self.bus.update_pipeline("staging", report.model_dump())
 
         box_info = st_data.get("boxlite") or {}
-        if box_info.get("runtime_box_id") or not _is_local_url(rt_url):
+        if self._is_boxlite_mode() and (box_info.get("runtime_box_id") or not _is_local_url(rt_url)):
             self.bus.update_pipeline(
                 "boxlite",
                 {
@@ -1377,7 +1386,7 @@ class ConversationEngine:
             },
         )
 
-        wk_shop = ((st_data.get("wellknown") or {}).get("shops") or {}).get(spec.slug)
+        wk_shop = ((st_data.get("wellknown") or {}).get("shops") or {}).get(spec.slug) if self._is_boxlite_mode() else None
         if isinstance(wk_shop, dict) and wk_shop.get("agent_id"):
             self.bus.update_pipeline(
                 "wellknown",
@@ -1405,11 +1414,13 @@ class ConversationEngine:
 
     def reset_demo_shop(self, *, sync_runtime: bool = True) -> dict[str, Any]:
         """Restore the seeded demo shop state on the Hub and optionally reset bookings on Runtime."""
+        if not self._is_boxlite_mode():
+            state.clear_remote_deployment_state()
         res = self.seed_demo_shop(clear_existing=True)
         spec, rules_source, _ = self._load_seeded_demo_bundle()
         rt_url = (
             os.environ.get("RUNTIME_PUBLIC_URL")
-            or state.load_state().get("RUNTIME_PUBLIC_URL")
+            or self._stored_runtime_url()
             or self._rt_url()
         ).strip().rstrip("/")
         runtime_synced = False
@@ -1465,7 +1476,7 @@ class ConversationEngine:
         runtime_deleted = False
         rt_url = (
             os.environ.get("RUNTIME_PUBLIC_URL")
-            or state.load_state().get("RUNTIME_PUBLIC_URL")
+            or self._stored_runtime_url()
             or self._rt_url()
         ).strip().rstrip("/")
         if sync_runtime and rt_url:
