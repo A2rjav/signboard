@@ -243,3 +243,75 @@ def update_service_price(spec: ShopSpec, query: str, amount: int) -> tuple[ShopS
         spec.model_copy(update={"services": new_services, "spec_version": spec.spec_version + 1}),
         updated_label,
     )
+
+
+def set_service_price(
+    spec: ShopSpec,
+    service_id: str,
+    variant: str | None,
+    amount: int,
+) -> tuple[ShopSpec, str | None]:
+    """Set exact price_inr on a service (and optional variant) identified by service_id."""
+    sid = slugify(service_id)
+    v_target = (variant or "").strip().lower()
+    new_services: list[Service] = []
+    updated_label: str | None = None
+
+    for svc in spec.services:
+        if svc.id.lower() != sid:
+            new_services.append(svc)
+            continue
+        if svc.variants:
+            new_variants: list[Variant] = []
+            for var in svc.variants:
+                if updated_label is None and (
+                    (v_target and (var.name.lower() == v_target or v_target in var.name.lower()))
+                    or (not v_target and len(svc.variants) == 1)
+                ):
+                    new_variants.append(var.model_copy(update={"price_inr": amount}))
+                    updated_label = f"{svc.name} ({var.name})"
+                else:
+                    new_variants.append(var)
+            new_services.append(svc.model_copy(update={"variants": new_variants}))
+        else:
+            new_services.append(svc.model_copy(update={"price_inr": amount}))
+            updated_label = svc.name
+
+    if updated_label is None:
+        return spec, None
+
+    return (
+        spec.model_copy(update={"services": new_services, "spec_version": spec.spec_version + 1}),
+        updated_label,
+    )
+
+
+def update_service_price_from_question(
+    spec: ShopSpec,
+    question_text: str,
+    amount: int,
+) -> tuple[ShopSpec, str | None]:
+    """Infer target service/variant from a read-back question text and update its price."""
+    q_low = (question_text or "").lower()
+    best: tuple[int, Service, Variant | None] | None = None
+    for svc in spec.services:
+        svc_name = svc.name.lower()
+        base_score = 10 if svc_name in q_low else (8 if svc.id.replace("-", " ") in q_low else 0)
+        if base_score == 0:
+            words = [w for w in re.findall(r"[a-z]+", svc_name) if len(w) > 2]
+            hits = sum(1 for w in words if w in q_low)
+            if hits == 0:
+                continue
+            base_score = hits
+        if svc.variants:
+            for var in svc.variants:
+                v_score = base_score + (5 if var.name.lower() in q_low else 0)
+                if best is None or v_score > best[0]:
+                    best = (v_score, svc, var)
+        else:
+            if best is None or base_score > best[0]:
+                best = (base_score, svc, None)
+
+    if best is None:
+        return spec, None
+    return set_service_price(spec, best[1].id, best[2].name if best[2] else None, amount)

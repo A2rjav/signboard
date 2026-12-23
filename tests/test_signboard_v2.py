@@ -576,3 +576,126 @@ def test_readback_default_on_no_skip_and_all_paths_gated(
     assert rb_calls["n"] == 4
     assert r_settle.json()["state"] == "live"
     assert "2/2 checked, approved by owner on" in r_settle.json()["replies"][0]
+
+
+def test_readback_time_not_price_both_unknown_and_1_eq_300_updates_spec(
+    tmp_path: Path,
+    sample_spec: ShopSpec,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 1. Clock times must never parse as prices; currency-marked amounts must
+    assert readback._extract_int_inr("Open from 8:00 AM to 20:00") is None
+    assert readback._extract_int_inr("Last slot at 19:30") is None
+    assert readback._extract_int_inr("2 chairs available") is None
+    assert readback._extract_int_inr("₹300") == 300
+    assert readback._extract_int_inr("Rs. 450") == 450
+    assert readback._extract_int_inr("INR 500") == 500
+    assert readback._extract_int_inr("350 rupees") == 350
+
+    q_hours = ReadbackQuestion(id="qh", question="When does it open?", category="hours")
+    rep_time = readback.compare_readback_answers(
+        [q_hours],
+        [ReadbackAnswer(question_id="qh", answer="Open at 8:00 AM", available=True, source="raw")],
+        [ReadbackAnswer(question_id="qh", answer="Open at 08:00", available=True, source="published")],
+    )
+    assert rep_time.passed is True
+
+    # 2. Both unknown -> flagged as disagreement, NOT counted as agreement
+    q_price = ReadbackQuestion(id="qp", question="What is Haircut price?", service_id="haircut", variant="Gents", category="pricing")
+    rep_unk_price = readback.compare_readback_answers(
+        [q_price],
+        [ReadbackAnswer(question_id="qp", answer="Not clearly stated", price_inr=None, available=None, source="raw")],
+        [ReadbackAnswer(question_id="qp", answer="Not found in published data", price_inr=None, available=None, source="published")],
+    )
+    assert rep_unk_price.passed is False
+    assert len(rep_unk_price.disagreements) == 1
+
+    rep_unk_hours = readback.compare_readback_answers(
+        [q_hours],
+        [ReadbackAnswer(question_id="qh", answer="unknown", available=None, source="raw")],
+        [ReadbackAnswer(question_id="qh", answer="unknown", available=None, source="published")],
+    )
+    assert rep_unk_hours.passed is False
+    assert len(rep_unk_hours.disagreements) == 1
+
+    # 3. "1=300" updates published ShopSpec price and re-checks against corrected spec
+    bad_spec = sample_spec.model_copy(
+        update={
+            "services": [
+                sample_spec.services[0].model_copy(
+                    update={
+                        "variants": [
+                            sample_spec.services[0].variants[0].model_copy(update={"price_inr": 800}),
+                            sample_spec.services[0].variants[1],
+                        ]
+                    }
+                ),
+                *sample_spec.services[1:],
+            ]
+        }
+    )
+    monkeypatch.setenv("SIGNBOARD_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SIGNBOARD_SHOPS_DIR", str(tmp_path / "shops"))
+    monkeypatch.setenv("RUNTIME_TOKEN", "rb2-tok")
+
+    rt_app = create_runtime_app(db_path=tmp_path / "rt.db", shops_dir=tmp_path / "rt_shops")
+    rt_client = TestClient(rt_app)
+    monkeypatch.setattr(
+        pipe_mod.httpx,
+        "put",
+        lambda url, **kw: rt_client.put(url.replace("http://127.0.0.1:8801", ""), **kw),
+    )
+    monkeypatch.setattr(extract, "extract_shop_spec", lambda _img: bad_spec)
+
+    # Generate rules dynamically from spec so corrected spec price propagates to rules.py
+    from signboard.demo_shops import build_rules_source
+
+    monkeypatch.setattr(rules_gen, "generate_rules", lambda spec, *a, **kw: build_rules_source(spec))
+
+    sat_6pm = _next_saturday_iso(18, 0)
+    q1 = ReadbackQuestion(
+        id="q1",
+        question="What is the price of Haircut (Gents) on Saturday at 6:00 PM?",
+        service_id="haircut",
+        variant="Gents",
+        when_iso=sat_6pm,
+        category="pricing",
+    )
+
+    def real_published_readback(spec, **kw):
+        rules_files = sorted(get_settings().shop_dir(spec.slug).glob("rules_v*.py"))
+        rpath = rules_files[-1]
+        raw_ans = [ReadbackAnswer(question_id="q1", answer="₹300", price_inr=300, available=True, source="raw")]
+        pub_ans = readback.answer_from_published([q1], spec, rules_path=rpath, use_llm=False)
+        return readback.compare_readback_answers([q1], raw_ans, pub_ans)
+
+    hub_app = create_hub_app(
+        runtime_url="http://127.0.0.1:8801",
+        runtime_token="rb2-tok",
+        staging_fn=lambda _s, _r: StagingReport(
+            provider="local",
+            checks=[CheckResult(name="exact_service_quotes", passed=True, detail="ok")],
+            failures=[],
+        ),
+        readback_fn=real_published_readback,
+    )
+    hub_client = TestClient(hub_app)
+
+    hub_client.post(
+        "/api/mirror/send",
+        data={"owner_id": "owner-fix", "text": ""},
+        files={"file": ("card.png", b"img", "image/png")},
+    )
+    hub_client.post("/api/mirror/send", data={"owner_id": "owner-fix", "text": "1"})
+    r_rules = hub_client.post("/api/mirror/send", data={"owner_id": "owner-fix", "text": "Tuesday closed"})
+    assert r_rules.json()["state"] == "answering_readback"
+    assert "₹800" in r_rules.json()["replies"][0]
+
+    r_fix = hub_client.post("/api/mirror/send", data={"owner_id": "owner-fix", "text": "1=300"})
+    assert r_fix.json()["state"] == "live"
+    assert "1/1 checked, approved by owner on" in r_fix.json()["replies"][0]
+
+    # Published llms.txt and HTML page must now have ₹300, NOT ₹800!
+    llms = rt_client.get("/s/shree-salon/llms.txt").text
+    assert "Haircut (Gents) [id=haircut, variant=Gents]: ₹300" in llms
+    assert "Haircut (Gents) [id=haircut, variant=Gents]: ₹800" not in llms

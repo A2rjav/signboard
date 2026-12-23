@@ -112,6 +112,17 @@ def parse_numbered_answers(
     return {}, list(range(1, total + 1))
 
 
+def _parse_owner_price_answer(text: str) -> int | None:
+    """Parse an INR amount from an owner's direct answer to a price question (never from a clock time)."""
+    marked = readback._extract_int_inr(text)
+    if marked is not None:
+        return marked
+    m = re.fullmatch(r"\s*(\d+)\s*", text or "")
+    if m:
+        return int(m.group(1))
+    return None
+
+
 def _is_local_url(url: str) -> bool:
     if not url:
         return True
@@ -371,6 +382,42 @@ class ConversationEngine:
                 open_questions=sess.open_questions,
             )
         return None
+
+    def _apply_readback_answers(
+        self,
+        sess: OwnerSession,
+        pending_rb: list[ReadbackDisagreement],
+        answered: dict[int, str],
+    ) -> str:
+        """Apply owner read-back answers (updating spec prices when applicable) and return clarification text."""
+        assert sess.spec is not None
+        q_by_id = {
+            q.id: q for q in (sess.last_readback.questions if sess.last_readback else [])
+        }
+        qa_notes: list[str] = []
+        for idx in sorted(answered):
+            d = pending_rb[idx - 1]
+            ans_val = answered[idx]
+            qa_notes.append(f"{d.question} -> {ans_val}")
+            q_obj = q_by_id.get(d.question_id)
+            is_price_q = (
+                (q_obj is not None and q_obj.category in ("pricing", "combo"))
+                or (q_obj is None and _is_pricing_disagreement(d))
+            )
+            if is_price_q:
+                amount = _parse_owner_price_answer(ans_val)
+                if amount is not None:
+                    if q_obj is not None and q_obj.service_id:
+                        new_spec, lbl = extract.set_service_price(
+                            sess.spec, q_obj.service_id, q_obj.variant, amount
+                        )
+                    else:
+                        new_spec, lbl = extract.update_service_price_from_question(
+                            sess.spec, d.question, amount
+                        )
+                    if lbl is not None:
+                        sess.spec = new_spec
+        return "; ".join(qa_notes)
 
     def _finalize_and_go_live(self, sess: OwnerSession, report: StagingReport) -> list[str]:
         assert sess.spec is not None
@@ -650,11 +697,7 @@ class ConversationEngine:
                 )
                 if not answered or remaining_idxs:
                     if answered:
-                        qa_notes = [
-                            f"{pending_rb[idx - 1].question} -> {answered[idx]}"
-                            for idx in sorted(answered)
-                        ]
-                        clarification = "; ".join(qa_notes)
+                        clarification = self._apply_readback_answers(sess, pending_rb, answered)
                         combined_rules = (
                             f"{sess.owner_rules_text}\nOwner read-back clarification: {clarification}".strip()
                             if sess.owner_rules_text
@@ -682,11 +725,12 @@ class ConversationEngine:
                     )
                     return {"state": sess.state, "replies": replies}
 
-                qa_notes = [
-                    f"{pending_rb[idx - 1].question} -> {answered[idx]}"
-                    for idx in sorted(answered)
-                ]
-                clarification_text = "; ".join(qa_notes) if len(pending_rb) > 1 or re.search(r"^\s*1\s*=", clean_text) else clean_text
+                applied_notes = self._apply_readback_answers(sess, pending_rb, answered)
+                clarification_text = (
+                    applied_notes
+                    if len(pending_rb) > 1 or re.search(r"^\s*1\s*=", clean_text)
+                    else clean_text
+                )
             else:
                 if _is_unusable_answer(clean_text):
                     replies.append(
