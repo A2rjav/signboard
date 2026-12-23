@@ -10,6 +10,7 @@ import time
 from pathlib import Path
 from typing import Any, TypeVar, overload
 
+import httpx
 from google import genai
 from google.genai import types
 from PIL import Image
@@ -20,6 +21,32 @@ from signboard.config import get_settings
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T", bound=BaseModel)
+
+_RETRY_BACKOFFS = (2.0, 5.0, 10.0)
+_MAX_ATTEMPTS = 4
+
+
+def _is_transient_error(exc: Exception) -> bool:
+    """Return True for transient Gemini errors (503/429/UNAVAILABLE/timeouts)."""
+    if isinstance(exc, (TimeoutError, httpx.TimeoutException)):
+        return True
+    code = getattr(exc, "code", None) or getattr(exc, "status_code", None)
+    if code in (429, 503, 504):
+        return True
+    err_upper = str(exc).upper()
+    return any(
+        tok in err_upper
+        for tok in (
+            "503",
+            "429",
+            "504",
+            "UNAVAILABLE",
+            "RESOURCE_EXHAUSTED",
+            "TIMEOUT",
+            "TIMED OUT",
+            "DEADLINE_EXCEEDED",
+        )
+    )
 
 
 def _normalize_image(image: bytes | str | Path | Image.Image | None) -> tuple[bytes, str] | None:
@@ -85,6 +112,7 @@ def _call_gemini(
     config = types.GenerateContentConfig(
         response_mime_type="application/json",
         response_schema=schema,
+        http_options=types.HttpOptions(timeout=60_000),
         thinking_config=types.ThinkingConfig(thinking_level=types.ThinkingLevel.LOW),
     )
     settings = get_settings()
@@ -94,8 +122,8 @@ def _call_gemini(
 
     last_exc: Exception | None = None
     response = None
-    for idx, candidate in enumerate(candidates):
-        for attempt in range(2):
+    for candidate in candidates:
+        for attempt in range(_MAX_ATTEMPTS):
             try:
                 response = client.models.generate_content(
                     model=candidate,
@@ -105,15 +133,16 @@ def _call_gemini(
                 break
             except Exception as exc:
                 last_exc = exc
-                err_str = str(exc)
-                if "503" in err_str or "UNAVAILABLE" in err_str or "429" in err_str:
+                if _is_transient_error(exc):
                     logger.warning(
-                        "Gemini transient error on %s (attempt %d): %s",
+                        "Gemini transient error on %s (attempt %d/%d): %s",
                         candidate,
                         attempt + 1,
-                        err_str[:160],
+                        _MAX_ATTEMPTS,
+                        str(exc)[:160],
                     )
-                    time.sleep(1.5 * (attempt + 1))
+                    if attempt < _MAX_ATTEMPTS - 1:
+                        time.sleep(_RETRY_BACKOFFS[attempt])
                     continue
                 raise
         if response is not None:

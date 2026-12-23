@@ -653,8 +653,37 @@ def run_readback_test(
     owner_rules_text: str = "",
     open_questions: list[str] | None = None,
     count: int = 10,
+    previous_report: ReadbackReport | None = None,
+    touched_question_ids: set[str] | None = None,
 ) -> ReadbackReport:
-    """Run the full independent read-back check (two separate AI readers compared)."""
+    """Run the full independent read-back check (or re-check only touched questions)."""
+    if previous_report is not None and touched_question_ids is not None and previous_report.questions:
+        if not touched_question_ids:
+            return previous_report
+        touched_qs = [q for q in previous_report.questions if q.id in touched_question_ids]
+        if not touched_qs:
+            return previous_report
+        new_raw = answer_from_raw(
+            touched_qs,
+            image_bytes=image_bytes,
+            voice_transcript=voice_transcript or spec.voice_transcript,
+            owner_rules_text=owner_rules_text,
+        )
+        new_pub = answer_from_published(
+            touched_qs,
+            spec,
+            rules_path=rules_path,
+        )
+        raw_by_id = {a.question_id: a for a in previous_report.raw_answers}
+        pub_by_id = {a.question_id: a for a in previous_report.published_answers}
+        for a in new_raw:
+            raw_by_id[a.question_id] = a
+        for a in new_pub:
+            pub_by_id[a.question_id] = a
+        merged_raw = [raw_by_id[q.id] for q in previous_report.questions if q.id in raw_by_id]
+        merged_pub = [pub_by_id[q.id] for q in previous_report.questions if q.id in pub_by_id]
+        return compare_readback_answers(previous_report.questions, merged_raw, merged_pub)
+
     questions = generate_readback_questions(
         spec,
         owner_rules_text=owner_rules_text or spec.owner_rules_text,

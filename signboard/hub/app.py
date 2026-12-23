@@ -3016,32 +3016,46 @@ def create_hub_app(
                 audio_mime = ct or None
             else:
                 image_bytes = raw_bytes
-        result = await asyncio.to_thread(
-            engine.handle_message,
-            owner_id=owner_id,
-            text=text,
-            image_bytes=image_bytes,
-            audio_bytes=audio_bytes,
-            audio_mime=audio_mime,
-            media_label=media_label,
-            is_demo=is_demo,
-            slug_override=shop_slug.strip() or None,
-        )
-        return {"ok": True, **result}
+        try:
+            result = await asyncio.to_thread(
+                engine.handle_message,
+                owner_id=owner_id,
+                text=text,
+                image_bytes=image_bytes,
+                audio_bytes=audio_bytes,
+                audio_mime=audio_mime,
+                media_label=media_label,
+                is_demo=is_demo,
+                slug_override=shop_slug.strip() or None,
+            )
+            return {"ok": True, **result}
+        except Exception as exc:
+            logger.exception("Error in /api/mirror/send for %s", owner_id)
+            fallback_msg = "The check could not finish just now. Reply RETRY in a minute."
+            whatsapp.send(owner_id, fallback_msg, bus=engine.bus)
+            sess = engine.get_session(owner_id)
+            return {"ok": False, "state": sess.state, "replies": [fallback_msg], "error": str(exc)}
 
     @app.post("/api/demo/send-photo")
     def demo_send_photo(owner_id: str = "demo-owner") -> dict[str, Any]:
         png = PROJECT_ROOT / "demo" / "shree_salon.png"
         if not png.is_file():
             raise HTTPException(status_code=404, detail="Demo price list image missing")
-        result = engine.handle_message(
-            owner_id=owner_id,
-            text="",
-            image_bytes=png.read_bytes(),
-            media_label="shree_salon.png",
-            is_demo=True,
-        )
-        return {"ok": True, **result}
+        try:
+            result = engine.handle_message(
+                owner_id=owner_id,
+                text="",
+                image_bytes=png.read_bytes(),
+                media_label="shree_salon.png",
+                is_demo=True,
+            )
+            return {"ok": True, **result}
+        except Exception as exc:
+            logger.exception("Error in /api/demo/send-photo for %s", owner_id)
+            fallback_msg = "The check could not finish just now. Reply RETRY in a minute."
+            whatsapp.send(owner_id, fallback_msg, bus=engine.bus)
+            sess = engine.get_session(owner_id)
+            return {"ok": False, "state": sess.state, "replies": [fallback_msg], "error": str(exc)}
 
     @app.post("/api/demo/ask-caller")
     async def demo_ask_caller(request: Request) -> StreamingResponse:
