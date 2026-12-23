@@ -134,7 +134,7 @@ def test_readback_catches_mismatch_and_gates_golive(
     hub_client.post("/api/mirror/send", data={"owner_id": "owner-rb", "text": "1"})
     r_rules = hub_client.post("/api/mirror/send", data={"owner_id": "owner-rb", "text": "Tuesday closed"})
     assert r_rules.json()["state"] == "answering_readback"
-    assert "double-check found 1 item" in r_rules.json()["replies"][0]
+    assert "Checked 2 bookings against your card and voice note: 1 match, 1 to confirm." in r_rules.json()["replies"][0]
 
     r_fix = hub_client.post("/api/mirror/send", data={"owner_id": "owner-rb", "text": "1=300"})
     assert r_fix.json()["state"] == "live"

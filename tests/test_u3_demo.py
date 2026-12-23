@@ -255,12 +255,12 @@ def test_readback_incremental_recheck_only_touched_questions(
     assert raw_calls == [["q1", "q2", "q3"]]
     assert pub_calls == [["q1", "q2", "q3"]]
 
-    # Owner answers only q1 -> only q1 is re-checked (q2 and q3 are NOT rerun, questions NOT regenerated)
+    # Owner answers only q1 -> regenerates rules and re-quotes ONLY q1 (no second raw LLM call, no q2/q3 re-quote)
     r2 = hub_client.post("/api/mirror/send", data={"owner_id": "owner-inc", "text": "1=300"})
     assert r2.json()["state"] == "live"
     assert "3/3 checked, approved by owner on" in r2.json()["replies"][0]
     assert gen_calls["n"] == 1
-    assert raw_calls == [["q1", "q2", "q3"], ["q1"]]
+    assert raw_calls == [["q1", "q2", "q3"]]
     assert pub_calls == [["q1", "q2", "q3"], ["q1"]]
 
 

@@ -44,6 +44,8 @@ _UNUSABLE_REPLY_WORDS = {
 
 _GREETING_WORDS = {"hi", "hello", "hey", "hii", "namaste", "start", "menu", "help", "ok"}
 
+_WEEKDAY_NAMES_FULL = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
 _WEEKDAY_WORD_MAP: list[tuple[str, int]] = [
     (r"\b(?:monday|mon)\b", 0),
     (r"\b(?:tuesday|tues?|tue)\b", 1),
@@ -59,8 +61,13 @@ def _is_pricing_disagreement(
     d: ReadbackDisagreement,
     q_obj: ReadbackQuestion | None = None,
 ) -> bool:
-    if q_obj is not None:
-        return q_obj.category in ("pricing", "combo")
+    if d.raw is not None and d.published is not None:
+        if d.raw.available is not None and d.published.available is not None and d.raw.available != d.published.available:
+            return False
+        if d.raw.available is True and d.published.available is True:
+            return True
+    if q_obj is not None and q_obj.category in ("pricing", "combo"):
+        return True
     hay = f"{d.question} {d.reason}".lower()
     if re.search(
         r"\bopen\b|\bclosed\b|\bclose\b|\bclosing\b|\bbook at\b|\bchairs?\b|\bslots?\b|"
@@ -71,13 +78,35 @@ def _is_pricing_disagreement(
     return bool(re.search(r"₹|price|mismatch|how much|rs\.?|inr", hay))
 
 
+def _parse_owner_avail_answer(text: str) -> bool | None:
+    low = (text or "").strip().lower()
+    if low in ("closed", "band", "unavailable", "no", "off"):
+        return False
+    if low in ("open", "available", "khula", "yes"):
+        return True
+    return None
+
+
 def _is_unusable_answer(val: str, *, is_pricing: bool = False) -> bool:
     v = (val or "").strip()
     low = v.lower()
     if not v or low in _UNUSABLE_REPLY_WORDS or not re.search(r"[a-z0-9]", low):
         return True
     if is_pricing:
-        return _parse_owner_price_answer(v) is None
+        if _parse_owner_price_answer(v) is not None or _parse_owner_avail_answer(v) is not None:
+            return False
+        # Allow multi-word explanations that mention an amount or pricing/rule terms,
+        # while still rejecting gibberish like "1=abc".
+        words = re.findall(r"[a-z0-9]+", low)
+        if len(words) >= 2 and (
+            re.search(r"\d", low)
+            or re.search(
+                r"\b(?:rs|inr|rupee|extra|surcharge|free|same|closed|open|band|price|cost|charge|discount|after|before|pm|am|only|until|till)\b",
+                low,
+            )
+        ):
+            return False
+        return True
     return False
 
 
@@ -292,6 +321,9 @@ class OwnerSession:
     retry_readback_pending: bool = False
     retry_staging_pending: bool = False
     touched_readback_ids: set[str] = field(default_factory=set)
+    settled_readback_ids: set[str] = field(default_factory=set)
+    pending_requote_targets: dict[str, tuple[int | None, bool | None, str]] = field(default_factory=dict)
+    pending_regen_needed: bool = False
     pending_live_update: tuple[str, int] | None = None
     lock: threading.RLock = field(default_factory=threading.RLock, repr=False, compare=False)
 
@@ -630,6 +662,11 @@ class ConversationEngine:
             if rb.disagreements:
                 sess.state = "answering_readback"
                 sess.pending_readback = list(rb.disagreements)
+                sess.settled_readback_ids = {
+                    it.question_id for it in rb.items if it.verdict == "settled"
+                }
+                sess.pending_requote_targets.clear()
+                sess.pending_regen_needed = False
                 msg = self._send_next_readback_batch(sess, owner_id)
                 return {"state": sess.state, "replies": [msg]}
             self._stamp_approval(sess, rb)
@@ -703,44 +740,168 @@ class ConversationEngine:
             live_update=live_update,
         )
 
+    def _latest_rules_path(self, slug: str) -> Path | None:
+        rules_files = sorted(
+            get_settings().shop_dir(slug).glob("rules_v*.py"),
+            key=lambda p: int(m.group(1)) if (m := re.search(r"(\d+)", p.stem)) else 0,
+        )
+        return rules_files[-1] if rules_files else None
+
+    @staticmethod
+    def _build_rule_sentence(
+        spec: ShopSpec,
+        q_obj: ReadbackQuestion | None,
+        ans_val: str,
+        parsed_price: int | None,
+        parsed_avail: bool | None,
+    ) -> str:
+        """Build one clear rule sentence from the owner's reply (or return their own sentence)."""
+        if q_obj is not None and q_obj.when_iso:
+            try:
+                dt = datetime.fromisoformat(q_obj.when_iso)
+                weekday = _WEEKDAY_NAMES_FULL[dt.weekday()]
+                time_str = readback.format_time_12h(dt)
+                if parsed_price is not None and q_obj.service_id:
+                    svc = next((s for s in spec.services if s.id.lower() == q_obj.service_id.lower()), None)
+                    svc_name = svc.name if svc else q_obj.service_id
+                    svc_lbl = f"{svc_name} ({q_obj.variant})" if q_obj.variant else svc_name
+                    return f"{svc_lbl} on {weekday} at {time_str} costs Rs {parsed_price} in total."
+                if parsed_avail is False:
+                    open_h, _ = readback._parse_hhmm(spec.hours.open, (10, 0))
+                    close_h, _ = readback._parse_hhmm(spec.hours.close, (20, 0))
+                    if open_h <= dt.hour < close_h:
+                        return f"The shop is closed on {weekday} (no bookings on {weekday} at {time_str})."
+                    return f"No bookings are accepted on {weekday} at {time_str} (shop is closed then)."
+                if parsed_avail is True:
+                    return f"The shop is open for bookings on {weekday} at {time_str}."
+            except ValueError:
+                pass
+        return ans_val.strip()
+
+    @staticmethod
+    def _extract_explicit_target_from_words(text: str) -> tuple[int | None, bool | None]:
+        """Extract an unambiguous target total price or open/closed intent from an owner's explanation."""
+        low = (text or "").strip().lower()
+        m_price = re.search(
+            r"(?:costs?|total|is|at|rs\.?|inr|₹)\s*(\d+(?:,\d+)*)\b|\b(\d+(?:,\d+)*)\s*(?:rs\.?|inr|rupees?|in total)\b",
+            low,
+        )
+        price = int((m_price.group(1) or m_price.group(2)).replace(",", "")) if m_price else None
+        has_closed = bool(re.search(r"\b(?:closed|band|unavailable)\b", low))
+        has_open = bool(re.search(r"\b(?:open|available|khula)\b", low))
+        avail: bool | None = None
+        if has_closed and not has_open:
+            avail = False
+        elif has_open and not has_closed:
+            avail = True
+        return price, avail
+
     def _apply_readback_answers(
         self,
         sess: OwnerSession,
         pending_rb: list[ReadbackDisagreement],
         answered: dict[int, str],
-    ) -> str:
-        """Apply owner read-back answers (updating prices for pricing Qs or rules for rule Qs)."""
+    ) -> tuple[str, bool]:
+        """Apply owner read-back answers; returns (rules_clarification_notes, needs_regeneration)."""
         assert sess.spec is not None
         q_by_id = {
             q.id: q for q in (sess.last_readback.questions if sess.last_readback else [])
         }
-        qa_notes: list[str] = []
+        pub_by_id = {
+            a.question_id: a for a in (sess.last_readback.published_answers if sess.last_readback else [])
+        }
+        rule_sentences: list[str] = []
+        needs_regen = False
+
         for idx in sorted(answered):
             d = pending_rb[idx - 1]
-            ans_val = answered[idx]
-            qa_notes.append(f"{d.question} -> {ans_val}")
+            ans_val = answered[idx].strip()
             q_obj = q_by_id.get(d.question_id)
-            is_price_q = _is_pricing_disagreement(d, q_obj)
-            if is_price_q:
-                amount = _parse_owner_price_answer(ans_val)
-                if amount is not None:
-                    if q_obj is not None and q_obj.service_id:
-                        new_spec, lbl = extract.set_service_price(
-                            sess.spec, q_obj.service_id, q_obj.variant, amount
-                        )
-                    else:
-                        new_spec, lbl = extract.update_service_price_from_question(
-                            sess.spec, d.question, amount
-                        )
-                    if lbl is not None:
-                        sess.spec = new_spec
-            else:
+            pub_ans = d.published or pub_by_id.get(d.question_id)
+            parsed_price = _parse_owner_price_answer(ans_val)
+            parsed_avail = _parse_owner_avail_answer(ans_val)
+
+            # 1. Owner picked the published value -> settled immediately, nothing changes
+            picked_published = False
+            if pub_ans is not None:
+                if parsed_price is not None and pub_ans.available is True and pub_ans.total_price_inr == parsed_price:
+                    picked_published = True
+                elif parsed_avail is not None and pub_ans.available == parsed_avail:
+                    picked_published = True
+            if picked_published:
+                sess.settled_readback_ids.add(d.question_id)
+                continue
+
+            # 2. Owner picked another value or explained in words -> update spec base price or append rule
+            needs_regen = True
+            sess.pending_regen_needed = True
+            self._record_touched_for_disagreement(sess, d)
+
+            if parsed_price is not None and readback.is_base_price_only(sess.spec, q_obj, pub_ans):
+                # Base price only (no rule adjustment in breakdown): fix base price in spec instead of adding a rule
+                if q_obj is not None and q_obj.service_id:
+                    new_spec, lbl = extract.set_service_price(
+                        sess.spec, q_obj.service_id, q_obj.variant, parsed_price
+                    )
+                else:
+                    new_spec, lbl = extract.update_service_price_from_question(
+                        sess.spec, d.question, parsed_price
+                    )
+                if lbl is not None:
+                    sess.spec = new_spec
+                sess.pending_requote_targets[d.question_id] = (parsed_price, True, ans_val)
+                continue
+
+            # Legacy pricing question without when_iso or with missing pub breakdown
+            if parsed_price is not None and q_obj is not None and q_obj.category in ("pricing", "combo") and not q_obj.when_iso:
+                if q_obj.service_id:
+                    new_spec, lbl = extract.set_service_price(
+                        sess.spec, q_obj.service_id, q_obj.variant, parsed_price
+                    )
+                else:
+                    new_spec, lbl = extract.update_service_price_from_question(
+                        sess.spec, d.question, parsed_price
+                    )
+                if lbl is not None:
+                    sess.spec = new_spec
+                sess.pending_requote_targets[d.question_id] = (parsed_price, True, ans_val)
+                continue
+
+            if parsed_avail is not None and q_obj is not None and q_obj.when_iso:
+                try:
+                    dt = datetime.fromisoformat(q_obj.when_iso)
+                    open_h, _ = readback._parse_hhmm(sess.spec.hours.open, (10, 0))
+                    close_h, _ = readback._parse_hhmm(sess.spec.hours.close, (20, 0))
+                    if open_h <= dt.hour < close_h:
+                        cur_closed = list(sess.spec.hours.closed_days)
+                        if parsed_avail is False and dt.weekday() not in cur_closed:
+                            sess.spec = sess.spec.model_copy(
+                                update={"hours": sess.spec.hours.model_copy(update={"closed_days": sorted(cur_closed + [dt.weekday()])})}
+                            )
+                        elif parsed_avail is True and dt.weekday() in cur_closed:
+                            sess.spec = sess.spec.model_copy(
+                                update={"hours": sess.spec.hours.model_copy(update={"closed_days": [wd for wd in cur_closed if wd != dt.weekday()]})}
+                            )
+                except ValueError:
+                    pass
+            elif parsed_price is None and parsed_avail is None:
                 is_closing_q = bool(
                     (q_obj is not None and q_obj.category in ("hours", "last_slot"))
                     or re.search(r"\b(?:close|closing|last slot|open on)\b", d.question, flags=re.IGNORECASE)
                 )
                 sess.spec = _update_spec_hours_from_rule_answer(sess.spec, ans_val, is_closing_q)
-        return "; ".join(qa_notes)
+
+            sentence = self._build_rule_sentence(sess.spec, q_obj, ans_val, parsed_price, parsed_avail)
+            if sentence:
+                rule_sentences.append(sentence)
+            if parsed_price is not None:
+                sess.pending_requote_targets[d.question_id] = (parsed_price, True, ans_val)
+            elif parsed_avail is not None:
+                sess.pending_requote_targets[d.question_id] = (None, parsed_avail, ans_val)
+            else:
+                sess.pending_requote_targets[d.question_id] = (None, None, ans_val)
+
+        return "\n".join(rule_sentences), needs_regen
 
     def _finalize_and_go_live(self, sess: OwnerSession, report: StagingReport) -> list[str]:
         assert sess.spec is not None
@@ -1140,17 +1301,11 @@ class ConversationEngine:
                 )
                 if not answered or remaining_idxs:
                     if answered:
-                        for idx in answered:
-                            self._record_touched_for_disagreement(sess, active_batch[idx - 1])
-                        clarification = self._apply_readback_answers(sess, active_batch, answered)
-                        combined_rules = (
-                            f"{sess.owner_rules_text}\nOwner read-back clarification: {clarification}".strip()
-                            if sess.owner_rules_text
-                            else clarification
-                        )
-                        sess.owner_rules_text = combined_rules
-                        sess.raw_owner_text = _merge_text_lines(sess.raw_owner_text, clarification)
-                        sess.spec = sess.spec.model_copy(update={"owner_rules_text": combined_rules})
+                        clarification, _ = self._apply_readback_answers(sess, active_batch, answered)
+                        if clarification:
+                            sess.owner_rules_text = _merge_text_lines(sess.owner_rules_text, clarification)
+                            sess.raw_owner_text = _merge_text_lines(sess.raw_owner_text, clarification)
+                            sess.spec = sess.spec.model_copy(update={"owner_rules_text": sess.owner_rules_text})
                         remaining_batch = [active_batch[idx - 1] for idx in remaining_idxs]
                         tail_pending = all_pending_rb[len(active_batch) :]
                         sess.pending_readback = remaining_batch + tail_pending
@@ -1158,21 +1313,18 @@ class ConversationEngine:
                         sess.pending_readback = all_pending_rb
 
                     prefix = (
-                        "Please answer every remaining numbered question (cannot skip):\n"
+                        "Please answer every remaining item (cannot skip):\n"
                         if not answered
-                        else "Thanks! Please answer the remaining question(s):\n"
+                        else "Thanks! Please answer the remaining item(s):\n"
                     )
                     replies.append(self._send_next_readback_batch(sess, owner_id, prefix=prefix))
                     return {"state": sess.state, "replies": replies}
 
-                for idx in answered:
-                    self._record_touched_for_disagreement(sess, active_batch[idx - 1])
-                applied_notes = self._apply_readback_answers(sess, active_batch, answered)
-                clarification_text = (
-                    applied_notes
-                    if len(active_batch) > 1 or re.search(r"^\s*1\s*=", clean_text)
-                    else clean_text
-                )
+                clarification, _ = self._apply_readback_answers(sess, active_batch, answered)
+                if clarification:
+                    sess.owner_rules_text = _merge_text_lines(sess.owner_rules_text, clarification)
+                    sess.raw_owner_text = _merge_text_lines(sess.raw_owner_text, clarification)
+                    sess.spec = sess.spec.model_copy(update={"owner_rules_text": sess.owner_rules_text})
                 sess.pending_readback = all_pending_rb[len(active_batch) :]
                 sess.pending_readback_batch = []
             else:
@@ -1181,32 +1333,47 @@ class ConversationEngine:
                         self._reply(owner_id, "Please provide a clear answer to settle the read-back check.")
                     )
                     return {"state": sess.state, "replies": replies}
-                clarification_text = clean_text
+                sess.pending_regen_needed = True
+                sess.owner_rules_text = _merge_text_lines(sess.owner_rules_text, clean_text)
+                sess.raw_owner_text = _merge_text_lines(sess.raw_owner_text, clean_text)
+                sess.spec = sess.spec.model_copy(update={"owner_rules_text": sess.owner_rules_text})
                 sess.pending_readback = []
                 sess.pending_readback_batch = []
-
-            combined_rules = (
-                f"{sess.owner_rules_text}\nOwner read-back clarification: {clarification_text}".strip()
-                if sess.owner_rules_text
-                else clarification_text
-            )
-            sess.owner_rules_text = combined_rules
-            sess.raw_owner_text = _merge_text_lines(sess.raw_owner_text, clarification_text)
-            sess.spec = sess.spec.model_copy(update={"owner_rules_text": combined_rules})
 
             if sess.pending_readback:
                 replies.append(
                     self._send_next_readback_batch(
                         sess,
                         owner_id,
-                        prefix="Thanks! Next question(s):\n",
+                        prefix="Thanks! Next item(s):\n",
                     )
                 )
                 return {"state": sess.state, "replies": replies}
 
-            # Clear open questions once the owner answers them
+            # All items in the batch(es) have been answered.
+            # If every item was settled by picking the published value, nothing changes — go live directly.
+            if not sess.pending_regen_needed and sess.last_readback is not None:
+                rb_settled = readback.compare_readback_answers(
+                    sess.last_readback.questions,
+                    sess.last_readback.raw_answers,
+                    sess.last_readback.published_answers,
+                    settled_ids=sess.settled_readback_ids,
+                )
+                sess.last_readback = rb_settled
+                self.bus.update_pipeline("readback", rb_settled.model_dump())
+                sess.pending_requote_targets.clear()
+                sess.touched_readback_ids.clear()
+                if rb_settled.disagreements:
+                    sess.pending_readback = list(rb_settled.disagreements)
+                    replies.append(self._send_next_readback_batch(sess, owner_id))
+                    return {"state": sess.state, "replies": replies}
+                self._stamp_approval(sess, rb_settled)
+                assert sess.last_report is not None
+                return {"state": "live", "replies": self._finalize_and_go_live(sess, sess.last_report)}
+
+            # Clear open questions once the owner answers them, regenerate rules, and re-quote ONLY touched items
             sess.open_questions = []
-            staged = self._run_staging_safe(sess, owner_id, combined_rules)
+            staged = self._run_staging_safe(sess, owner_id, sess.owner_rules_text)
             if staged is None:
                 return {"state": sess.state, "replies": [self.bus.snapshot()["mirror_log"][-1]["text"]]}
             _, report = staged
@@ -1219,12 +1386,85 @@ class ConversationEngine:
                     )
                 )
                 return {"state": sess.state, "replies": replies}
-            touched = (
-                set(sess.touched_readback_ids)
-                if (sess.last_readback is not None and sess.last_readback.questions)
-                else None
+
+            if self._readback_fn is not None or sess.last_readback is None or not sess.last_readback.questions:
+                sess.pending_regen_needed = False
+                sess.pending_requote_targets.clear()
+                touched = (
+                    set(sess.touched_readback_ids)
+                    if (sess.last_readback is not None and sess.last_readback.questions)
+                    else None
+                )
+                return self._finish_after_staging(sess, owner_id, report, touched_ids=touched)
+
+            # Re-quote ONLY the changed questions against the regenerated rules
+            rpath = self._latest_rules_path(sess.spec.slug)
+            requote_ids = set(sess.pending_requote_targets.keys()) or set(sess.touched_readback_ids)
+            recheck_qs = [q for q in sess.last_readback.questions if q.id in requote_ids]
+            new_pubs = readback.answer_from_published(
+                recheck_qs,
+                sess.spec,
+                rules_path=rpath,
+                rules_source=sess.rules_source if rpath is None else None,
             )
-            return self._finish_after_staging(sess, owner_id, report, touched_ids=touched)
+            pub_by_id = {a.question_id: a for a in sess.last_readback.published_answers}
+            for new_pub in new_pubs:
+                pub_by_id[new_pub.question_id] = new_pub
+
+            still_open_notes: list[str] = []
+            for q in recheck_qs:
+                new_pub = pub_by_id.get(q.id)
+                target_price, target_avail, ans_val = sess.pending_requote_targets.get(q.id, (None, None, ""))
+                if new_pub is None:
+                    still_open_notes.append(f"Could not re-quote {q.id} after updating rules.")
+                    continue
+                if target_price is not None:
+                    matched_owner = new_pub.available is True and new_pub.total_price_inr == target_price
+                    expected_str = f"Rs {target_price}"
+                elif target_avail is not None:
+                    matched_owner = new_pub.available == target_avail
+                    expected_str = "closed" if target_avail is False else "open"
+                else:
+                    exp_price, exp_avail = self._extract_explicit_target_from_words(ans_val)
+                    if exp_price is not None:
+                        matched_owner = new_pub.available is True and new_pub.total_price_inr == exp_price
+                        expected_str = f"Rs {exp_price}"
+                    elif exp_avail is not None:
+                        matched_owner = new_pub.available == exp_avail
+                        expected_str = "closed" if exp_avail is False else "open"
+                    else:
+                        matched_owner = new_pub.available is not None
+                        expected_str = ans_val
+                if matched_owner:
+                    sess.settled_readback_ids.add(q.id)
+                else:
+                    got_str = readback._format_answer_summary(new_pub)
+                    still_open_notes.append(
+                        f"After updating rules, published quote is still {got_str} ({new_pub.reason}) instead of {expected_str}."
+                    )
+
+            merged_pubs = [pub_by_id[q.id] for q in sess.last_readback.questions if q.id in pub_by_id]
+            rb_after = readback.compare_readback_answers(
+                sess.last_readback.questions,
+                sess.last_readback.raw_answers,
+                merged_pubs,
+                settled_ids=sess.settled_readback_ids,
+            )
+            sess.last_readback = rb_after
+            self.bus.update_pipeline("readback", rb_after.model_dump())
+            sess.pending_regen_needed = False
+            sess.pending_requote_targets.clear()
+            sess.touched_readback_ids.clear()
+
+            if rb_after.disagreements:
+                sess.state = "answering_readback"
+                sess.pending_readback = list(rb_after.disagreements)
+                prefix = ("\n".join(still_open_notes) + "\n") if still_open_notes else ""
+                replies.append(self._send_next_readback_batch(sess, owner_id, prefix=prefix))
+                return {"state": sess.state, "replies": replies}
+
+            self._stamp_approval(sess, rb_after)
+            return {"state": "live", "replies": self._finalize_and_go_live(sess, report)}
 
         if sess.state == "answering_questions":
             assert sess.spec is not None

@@ -193,3 +193,173 @@ def test_u4_item2_structured_answers_real_quote_engine_and_comparison(
     assert rep_settled.checked_count == 3
     assert rep_settled.passed is True
     assert rep_settled.items[2].verdict == "settled"
+
+
+def test_u4_item3_owner_message_format_and_settling_paths(
+    tmp_path: Path,
+    sample_spec: ShopSpec,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi.testclient import TestClient
+    from signboard import extract, rules_gen
+    from signboard.demo_shops import build_rules_source
+    from signboard.hub import pipeline as pipe_mod
+    from signboard.hub.app import create_hub_app
+    from signboard.models import CheckResult, ReadbackAnswer, ReadbackQuestion, StagingReport
+    from signboard.runtime.app import create_runtime_app
+    from tests.conftest import SAMPLE_RULES_SOURCE
+
+    sat_6pm = readback._next_weekday_dt(5, 18, 0)
+    sat_7pm = readback._next_weekday_dt(5, 19, 0)
+    sun_11am = readback._next_weekday_dt(6, 11, 0)
+
+    qs = [
+        ReadbackQuestion(
+            id="q1",
+            question=readback.render_booking_question("Haircut", "Ladies", sat_6pm),
+            service_id="haircut",
+            variant="Ladies",
+            when_iso=sat_6pm.isoformat(),
+        ),
+        ReadbackQuestion(
+            id="q2",
+            question=readback.render_booking_question("Haircut", "Gents", sat_7pm),
+            service_id="haircut",
+            variant="Gents",
+            when_iso=sat_7pm.isoformat(),
+        ),
+        ReadbackQuestion(
+            id="q3",
+            question=readback.render_booking_question("Haircut", "Gents", sun_11am),
+            service_id="haircut",
+            variant="Gents",
+            when_iso=sun_11am.isoformat(),
+        ),
+    ]
+    raw_ans = [
+        ReadbackAnswer(id="q1", question_id="q1", available=True, total_price_inr=450, reason="Card says 450")
+        if False
+        else ReadbackAnswer(question_id="q1", available=True, total_price_inr=450, reason="Card says 450", source="raw"),
+        ReadbackAnswer(question_id="q2", available=True, total_price_inr=300, reason="No surcharge", source="raw"),
+        ReadbackAnswer(question_id="q3", available=False, total_price_inr=None, reason="Closed Sunday", source="raw"),
+    ]
+    pub_ans = [
+        ReadbackAnswer(question_id="q1", available=True, total_price_inr=500, reason="Haircut (Ladies): Rs 500", source="published", breakdown=["Haircut (Ladies): ₹500"]),
+        ReadbackAnswer(question_id="q2", available=True, total_price_inr=350, reason="Haircut (Gents): ₹300; After 7 PM surcharge: ₹50", source="published", breakdown=["Haircut (Gents): ₹300", "After 7 PM surcharge: ₹50"]),
+        ReadbackAnswer(question_id="q3", available=True, total_price_inr=300, reason="Haircut (Gents): ₹300", source="published", breakdown=["Haircut (Gents): ₹300"]),
+    ]
+    rep = readback.compare_readback_answers(qs, raw_ans, pub_ans)
+    msg = readback.format_disagreements_message(rep)
+    lines = msg.splitlines()
+    assert lines[0] == "Checked 3 bookings against your card and voice note: 0 match, 3 to confirm."
+    assert "1) Haircut (Ladies), Sat 6:00 pm" in msg
+    assert "   Card + your words: Rs 450 · Published: Rs 500" in msg
+    assert "   Reply 1=450 or 1=500, or explain in words." in msg
+    assert "3) Haircut (Gents), Sun 11:00 am" in msg
+    assert "   Card + your words: closed · Published: open, Rs 300" in msg
+    assert "   Reply 3=closed or 3=open, or explain in words." in msg
+    assert len(msg) < 1500
+
+    # End-to-end settling in Hub ConversationEngine
+    monkeypatch.setenv("SIGNBOARD_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SIGNBOARD_SHOPS_DIR", str(tmp_path / "shops"))
+    monkeypatch.setenv("RUNTIME_TOKEN", "u4-s3-tok")
+
+    rt_app = create_runtime_app(db_path=tmp_path / "rt.db", shops_dir=tmp_path / "rt_shops")
+    rt_client = TestClient(rt_app)
+    monkeypatch.setattr(
+        pipe_mod.httpx,
+        "put",
+        lambda url, **kw: rt_client.put(url.replace("http://127.0.0.1:8801", ""), **kw),
+    )
+    monkeypatch.setattr(extract, "extract_shop_spec", lambda _img: sample_spec)
+
+    # Dynamic rules generator that respects spec + rules_text (and can be toggled to simulate stubborn quote)
+    gen_mode = {"stubborn_q2": False, "gen_calls": 0}
+
+    def smart_rules_gen(spec: ShopSpec, owner_rules_text: str, failures: Any = None, fast: bool = False) -> str:
+        gen_mode["gen_calls"] += 1
+        if "after 7pm" in owner_rules_text.lower() or gen_mode["stubborn_q2"]:
+            # Build rules from spec, with +50 after 7pm unless overridden unless stubborn_q2
+            src = build_rules_source(spec)
+            if gen_mode["stubborn_q2"]:
+                return SAMPLE_RULES_SOURCE
+            return src
+        return build_rules_source(spec)
+
+    monkeypatch.setattr(rules_gen, "generate_rules", smart_rules_gen)
+    monkeypatch.setattr(readback, "generate_readback_questions", lambda *a, **kw: qs)
+    monkeypatch.setattr(readback, "answer_from_raw", lambda *a, **kw: raw_ans)
+
+    # First pass: publish with q2 having surcharge (+50 -> 350) and Sunday open (300)
+    first_pub_calls = {"n": 0}
+    orig_pub = readback.answer_from_published
+
+    def controlled_pub(questions: list[ReadbackQuestion], spec: ShopSpec, **kw: Any) -> list[ReadbackAnswer]:
+        first_pub_calls["n"] += 1
+        if first_pub_calls["n"] == 1:
+            return pub_ans
+        return orig_pub(questions, spec, **kw)
+
+    monkeypatch.setattr(readback, "answer_from_published", controlled_pub)
+
+    hub_app = create_hub_app(
+        runtime_url="http://127.0.0.1:8801",
+        runtime_token="u4-s3-tok",
+        staging_fn=lambda _s, _r: StagingReport(
+            provider="local",
+            checks=[CheckResult(name="exact_service_quotes", passed=True, detail="ok")],
+            failures=[],
+        ),
+    )
+    client = TestClient(hub_app)
+
+    client.post("/api/mirror/send", data={"owner_id": "own-u4", "text": ""}, files={"file": ("c.png", b"png", "image/png")})
+    client.post("/api/mirror/send", data={"owner_id": "own-u4", "text": "1"})
+    r_rb = client.post("/api/mirror/send", data={"owner_id": "own-u4", "text": "Tuesday closed, after 7pm Rs 50 extra"})
+    assert r_rb.json()["state"] == "answering_readback"
+    assert gen_mode["gen_calls"] == 1
+
+    # Invalid 1=abc and unknown item number 9=450 -> re-asks without regenerating
+    r_bad = client.post("/api/mirror/send", data={"owner_id": "own-u4", "text": "1=abc, 9=450"})
+    assert r_bad.json()["state"] == "answering_readback"
+    assert gen_mode["gen_calls"] == 1
+
+    # Now test: 1=450 (base price only -> corrects spec base price to 450, NO rule added),
+    # 2=350 (owner picks published value -> settled, nothing changes),
+    # 3=closed (owner picks closed -> adds Sunday closed rule & updates spec, re-quotes q3 -> closed!)
+    r_settle = client.post("/api/mirror/send", data={"owner_id": "own-u4", "text": "1=450, 2=350, 3=closed"})
+    assert r_settle.json()["state"] == "live"
+    assert "3/3 checked, approved by owner on" in r_settle.json()["replies"][0]
+    sess = hub_app.state.engine.get_session("own-u4")
+    assert sess.spec is not None
+    # Base price for Haircut Ladies was corrected in spec to 450 without adding a sentence for q1
+    ladies_var = next(v for v in sess.spec.services[0].variants if v.name == "Ladies")
+    assert ladies_var.price_inr == 450
+    assert "Haircut (Ladies) on Saturday at 6:00 pm costs Rs 450" not in sess.owner_rules_text
+    assert 6 in sess.spec.hours.closed_days
+    assert gen_mode["gen_calls"] == 2
+
+    # Separate test: if owner picks ONLY published values -> zero extra rules_gen calls
+    first_pub_calls["n"] = 0
+    gen_mode["gen_calls"] = 0
+    client.post("/api/mirror/send", data={"owner_id": "own-pub", "text": ""}, files={"file": ("c.png", b"png", "image/png")})
+    client.post("/api/mirror/send", data={"owner_id": "own-pub", "text": "1"})
+    client.post("/api/mirror/send", data={"owner_id": "own-pub", "text": "Tuesday closed"})
+    assert gen_mode["gen_calls"] == 1
+    r_pick_pub = client.post("/api/mirror/send", data={"owner_id": "own-pub", "text": "1=500, 2=350, 3=open"})
+    assert r_pick_pub.json()["state"] == "live"
+    assert "3/3 checked, approved by owner on" in r_pick_pub.json()["replies"][0]
+    assert gen_mode["gen_calls"] == 1  # No regeneration when picking published values!
+
+    # Separate test: if re-quoted answer STILL differs after regeneration -> tell owner plainly and keep open
+    first_pub_calls["n"] = 0
+    gen_mode["gen_calls"] = 0
+    gen_mode["stubborn_q2"] = True
+    client.post("/api/mirror/send", data={"owner_id": "own-stub", "text": ""}, files={"file": ("c.png", b"png", "image/png")})
+    client.post("/api/mirror/send", data={"owner_id": "own-stub", "text": "1"})
+    client.post("/api/mirror/send", data={"owner_id": "own-stub", "text": "Tuesday closed"})
+    r_still = client.post("/api/mirror/send", data={"owner_id": "own-stub", "text": "1=500, 2=300, 3=open"})
+    assert r_still.json()["state"] == "answering_readback"
+    assert "still" in r_still.json()["replies"][0].lower()
+    assert "350" in r_still.json()["replies"][0]

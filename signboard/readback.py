@@ -763,6 +763,39 @@ def _truncate_field(text: str, limit: int) -> str:
     return s[: max(1, limit - 3)].rstrip() + "..."
 
 
+def _format_item_headline(d: ReadbackDisagreement) -> str:
+    """Format 'Haircut (Ladies), Sat 6:00 pm' from a canonical booking question."""
+    m = re.match(
+        r"^Can I book (.+?) on ([A-Za-z]+) at (\d{1,2}:\d{2}\s*(?:am|pm)), and what is the total price\?$",
+        (d.question or "").strip(),
+        flags=re.IGNORECASE,
+    )
+    if m:
+        svc_lbl = m.group(1).strip()
+        day_short = m.group(2).strip()[:3].capitalize()
+        time_str = re.sub(r"\s+", " ", m.group(3).strip().lower())
+        return f"{svc_lbl}, {day_short} {time_str}"
+    return _truncate_field(d.question, 100)
+
+
+def _format_item_reply_hint(idx: int, d: ReadbackDisagreement) -> str:
+    raw = d.raw
+    pub = d.published
+    if raw is not None and pub is not None:
+        if raw.available is not None and pub.available is not None and raw.available != pub.available:
+            first, second = ("closed", "open") if raw.available is False else ("open", "closed")
+            return f"Reply {idx}={first} or {idx}={second}, or explain in words."
+        if raw.available is None and pub.available is not None:
+            first, second = ("open", "closed") if pub.available is True else ("closed", "open")
+            return f"Reply {idx}={first} or {idx}={second}, or explain in words."
+        if raw.available is True and pub.available is True:
+            if raw.total_price_inr is not None and pub.total_price_inr is not None:
+                return f"Reply {idx}={raw.total_price_inr} or {idx}={pub.total_price_inr}, or explain in words."
+            if pub.total_price_inr is not None:
+                return f"Reply {idx}={pub.total_price_inr} to confirm, or explain in words."
+    return f"Reply {idx}=<answer>, or explain in words."
+
+
 def select_disagreement_batch(
     disagreements: list[ReadbackDisagreement],
     *,
@@ -778,29 +811,26 @@ def select_disagreement_batch(
         return [], msg[:max_chars]
 
     total_rem = len(disagreements)
+    total_q = checked_total or (checked_count + total_rem)
     batch: list[ReadbackDisagreement] = []
 
     def _render(items: list[ReadbackDisagreement]) -> str:
-        if len(items) < total_rem:
-            header = (
-                f"{prefix}Double-check found {total_rem} item(s) to confirm "
-                f"(showing 1-{len(items)} of {total_rem}, {checked_count}/{checked_total} matched):"
-            )
-            footer = "Reply with the right answer(s) for these items (e.g. '1=300' or plain text)."
-        else:
-            header = (
-                f"{prefix}Before going live, our double-check found {total_rem} item(s) to confirm "
-                f"({checked_count}/{checked_total} matched):"
-            )
-            footer = "Reply with the right answer(s) to settle this and go live (e.g. '1=300' or plain text)."
+        showing_note = f" (showing 1-{len(items)})" if len(items) < total_rem else ""
+        header = (
+            f"{prefix}Checked {total_q} bookings against your card and voice note: "
+            f"{checked_count} match, {total_rem} to confirm{showing_note}."
+        )
         lines = [header]
         for idx, d in enumerate(items, start=1):
+            headline = _format_item_headline(d)
+            raw_txt = _truncate_field(d.raw_answer, 80)
+            pub_txt = _truncate_field(d.published_answer, 80)
+            hint = _format_item_reply_hint(idx, d)
             lines.append(
-                f"{idx}) {_truncate_field(d.question, 180)}\n"
-                f"   Photo/voice: {_truncate_field(d.raw_answer, 140)}\n"
-                f"   Published: {_truncate_field(d.published_answer, 140)}"
+                f"{idx}) {headline}\n"
+                f"   Card + your words: {raw_txt} · Published: {pub_txt}\n"
+                f"   {hint}"
             )
-        lines.append(footer)
         return "\n".join(lines)
 
     for d in disagreements[:max_items]:
@@ -815,6 +845,38 @@ def select_disagreement_batch(
     if len(final_msg) > max_chars:
         final_msg = final_msg[: max_chars - 3].rstrip() + "..."
     return batch, final_msg
+
+
+def is_base_price_only(
+    spec: ShopSpec,
+    q: ReadbackQuestion | None,
+    pub: ReadbackAnswer | None,
+) -> bool:
+    """Return True if the published quote has no rule adjustment (matches spec base price only)."""
+    if q is None or not q.service_id or pub is None:
+        return False
+    if pub.available is not True or pub.total_price_inr is None:
+        return False
+    svc = next((s for s in spec.services if s.id.lower() == q.service_id.lower()), None)
+    if svc is None:
+        return False
+    base_price: int | None = None
+    if svc.variants:
+        v_target = (q.variant or "").strip().lower()
+        for var in svc.variants:
+            if var.name.lower() == v_target:
+                base_price = var.price_inr
+                break
+    else:
+        base_price = svc.price_inr
+    if base_price is None or pub.total_price_inr != base_price:
+        return False
+    if len(pub.breakdown) > 1:
+        return False
+    reason_low = (pub.reason or "").lower()
+    if any(tok in reason_low for tok in ("surcharge", "extra", "discount", "peak", "off-peak")):
+        return False
+    return True
 
 
 def format_disagreements_message(
