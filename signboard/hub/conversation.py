@@ -7,19 +7,21 @@ import os
 import re
 import threading
 from dataclasses import dataclass, field
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable
 from urllib.parse import urlparse
 
 import httpx
 
-from signboard import extract, state
+from signboard import extract, readback, state
 from signboard.config import PROJECT_ROOT, get_settings
 from signboard.hub import pipeline, whatsapp
 from signboard.hub.whatsapp import HubEventBus
-from signboard.models import ShopSpec, StagingReport
+from signboard.models import ReadbackReport, ShopSpec, StagingReport
 
 logger = logging.getLogger(__name__)
+IST = timezone(timedelta(hours=5, minutes=30))
 
 
 def _is_local_url(url: str) -> bool:
@@ -27,6 +29,17 @@ def _is_local_url(url: str) -> bool:
         return True
     host = (urlparse(url).hostname or "").lower()
     return host in {"", "127.0.0.1", "localhost", "0.0.0.0", "::1"}
+
+
+def parse_short_code_decision(text: str) -> tuple[str, str] | None:
+    """Parse owner replies like 'A1 yes', 'a1 no', 'A2 confirm', 'A2 decline'."""
+    m = re.match(r"^\s*([A-Za-z]\d{1,3})\s+(yes|no|confirm|decline|ok|y|n)\s*$", text or "", flags=re.IGNORECASE)
+    if not m:
+        return None
+    code = m.group(1).upper()
+    word = m.group(2).lower()
+    decision = "confirm" if word in ("yes", "confirm", "ok", "y") else "decline"
+    return code, decision
 
 
 def format_booking_alert(booking: dict[str, Any]) -> str:
@@ -43,10 +56,26 @@ def format_booking_alert(booking: dict[str, Any]) -> str:
         when_str = f"{dt.strftime('%a %d %b')} {hour_str}"
     except Exception:
         when_str = str(booking.get("start", ""))
+    code = booking.get("short_code")
+    if code:
+        return (
+            f"{code}: New booking request 🔔 {booking.get('customer_name')} (via {via}) · "
+            f"{svc} · {when_str} · ₹{booking.get('quote_inr')}. "
+            f"Reply '{code} yes' to confirm, '{code} no' to decline (or 1/2)."
+        )
     return (
         f"New booking request 🔔 {booking.get('customer_name')} (via {via}) · "
         f"{svc} · {when_str} · ₹{booking.get('quote_inr')}. "
         "Reply 1 to confirm, 2 to decline."
+    )
+
+
+def format_expired_alert(booking: dict[str, Any]) -> str:
+    """Format an expired hold alert for the shop owner."""
+    code = booking.get("short_code") or booking.get("id") or ""
+    return (
+        f"{code}: Hold expired ⏰ {booking.get('customer_name', 'Customer')} · "
+        f"{booking.get('service_id', '')} · ₹{booking.get('quote_inr', '')}. Slot released."
     )
 
 
@@ -55,9 +84,13 @@ class OwnerSession:
     owner_id: str
     state: str = "new"
     spec: ShopSpec | None = None
+    image_bytes: bytes | None = None
+    voice_transcript: str = ""
+    open_questions: list[str] = field(default_factory=list)
     owner_rules_text: str = ""
     rules_source: str = ""
     last_report: StagingReport | None = None
+    last_readback: ReadbackReport | None = None
     live_url: str | None = None
     runtime_url: str | None = None
     pending_questions: list[str] = field(default_factory=list)
@@ -72,14 +105,18 @@ class ConversationEngine:
         runtime_url: str | None = None,
         runtime_token: str | None = None,
         staging_fn: Callable[[ShopSpec, str], StagingReport] | None = None,
+        readback_fn: Callable[..., ReadbackReport] | None = None,
     ) -> None:
         self.bus = bus
         self._runtime_url = runtime_url
         self._runtime_token = runtime_token
         self._staging_fn = staging_fn
+        self._readback_fn = readback_fn
         self._lock = threading.RLock()
         self.sessions: dict[str, OwnerSession] = {}
+        self._shop_owners: dict[str, str] = {}
         self._notified_booking_ids: set[str] = set()
+        self._notified_expired_ids: set[str] = set()
 
     def _rt_url(self) -> str:
         return (
@@ -103,11 +140,18 @@ class ConversationEngine:
                 self.sessions[owner_id] = OwnerSession(owner_id=owner_id)
             return self.sessions[owner_id]
 
+    def register_shop_owner(self, shop_slug: str, owner_id: str) -> None:
+        """Explicitly map a shop slug to its owner WhatsApp/mirror ID."""
+        with self._lock:
+            self._shop_owners[shop_slug] = owner_id
+
     def find_owner_for_shop(self, shop_slug: str) -> str | None:
         with self._lock:
+            if shop_slug in self._shop_owners:
+                return self._shop_owners[shop_slug]
             for owner_id, sess in self.sessions.items():
                 if sess.spec and sess.spec.slug == shop_slug:
-                    return owner_id
+                    return sess.spec.owner_whatsapp or owner_id
             if self.sessions:
                 return next(iter(self.sessions))
         return None
@@ -123,6 +167,20 @@ class ConversationEngine:
                 self._notified_booking_ids.add(booking_id)
         owner_id = self.find_owner_for_shop(booking.get("shop_slug", "")) or "demo-owner"
         whatsapp.send(owner_id, format_booking_alert(booking), bus=self.bus)
+        return owner_id
+
+    def notify_booking_expired(self, booking: dict[str, Any]) -> str | None:
+        """Mark booking expired, notify owner, and send customer WhatsApp if allowlisted."""
+        booking_id = str(booking.get("id") or "")
+        with self._lock:
+            self.bus.upsert_booking(booking)
+            if booking_id and booking_id in self._notified_expired_ids:
+                return None
+            if booking_id:
+                self._notified_expired_ids.add(booking_id)
+        owner_id = self.find_owner_for_shop(booking.get("shop_slug", "")) or "demo-owner"
+        whatsapp.send(owner_id, format_expired_alert(booking), bus=self.bus)
+        whatsapp.send_customer_update(booking, "expired", bus=self.bus)
         return owner_id
 
     def _poll_targets(self) -> list[str]:
@@ -188,8 +246,46 @@ class ConversationEngine:
         whatsapp.send(owner_id, text, bus=self.bus)
         return text
 
+    def _stamp_approval(self, sess: OwnerSession, rb: ReadbackReport | None = None) -> None:
+        assert sess.spec is not None
+        today = datetime.now(IST).date().isoformat()
+        updates: dict[str, Any] = {"approved_by_owner_on": today}
+        if not sess.spec.verification_label:
+            updates["verification_label"] = (
+                "Demo owner (team member)" if sess.spec.is_demo else f"Approved by owner on {today}"
+            )
+        if rb is not None:
+            updates["checked_count"] = rb.checked_count
+            updates["checked_total"] = rb.checked_total
+        sess.spec = sess.spec.model_copy(update=updates)
+
+    def _run_readback_if_configured(self, sess: OwnerSession) -> ReadbackReport | None:
+        assert sess.spec is not None
+        if self._readback_fn is not None:
+            return self._readback_fn(
+                sess.spec,
+                image_bytes=sess.image_bytes,
+                voice_transcript=sess.voice_transcript,
+                owner_rules_text=sess.owner_rules_text,
+                open_questions=sess.open_questions,
+            )
+        if os.environ.get("READBACK_ENABLED", "0").strip() == "1":
+            rules_files = sorted(get_settings().shop_dir(sess.spec.slug).glob("rules_v*.py"))
+            rpath = rules_files[-1] if rules_files else None
+            return readback.run_readback_test(
+                sess.spec,
+                rules_path=rpath,
+                image_bytes=sess.image_bytes,
+                voice_transcript=sess.voice_transcript,
+                owner_rules_text=sess.owner_rules_text,
+                open_questions=sess.open_questions,
+            )
+        return None
+
     def _finalize_and_go_live(self, sess: OwnerSession, report: StagingReport) -> list[str]:
         assert sess.spec is not None
+        if not sess.spec.approved_by_owner_on:
+            self._stamp_approval(sess, sess.last_readback)
         promoted = pipeline.promote_to_runtime(
             spec=sess.spec,
             rules_source=sess.rules_source,
@@ -201,6 +297,7 @@ class ConversationEngine:
             err = promoted.get("error") or "Deployment failed"
             return [self._reply(sess.owner_id, f"Could not deploy shop runtime: {err}")]
 
+        self.register_shop_owner(sess.spec.slug, sess.spec.owner_whatsapp or sess.owner_id)
         sess.live_url = promoted["live_url"]
         sess.runtime_url = promoted.get("runtime_url") or self._rt_url()
         sess.state = "live"
@@ -212,20 +309,26 @@ class ConversationEngine:
             wk_note = f"AI assistants can now find you on Wellknown ({wk.get('handle') or wk.get('agent_id')}) and via MCP ({promoted['mcp_url']})."
         else:
             wk_note = f"AI assistants can now find you via MCP ({promoted['mcp_url']})."
-        msg = f"You're live ✅ Booking link: {sess.live_url}. {wk_note}{gap_note}"
+        checked_note = sess.spec.checked_summary()
+        suffix = f" ({checked_note})" if checked_note else ""
+        msg = f"You're live ✅{suffix} Booking link: {sess.live_url}. {wk_note}{gap_note}"
         return [self._reply(sess.owner_id, msg)]
 
     def _decide_pending_booking(
         self,
         owner_id: str,
-        clean_text: str,
+        decision_or_digit: str,
         target: dict[str, Any],
         target_rt: str,
     ) -> str:
-        """Send a confirm/decline decision to the shop runtime and reply to the owner."""
-        decision = "confirm" if clean_text == "1" else "decline"
+        """Send a confirm/decline decision to the shop runtime, notify owner, and update allowlisted customer."""
+        if decision_or_digit in ("confirm", "decline"):
+            decision = decision_or_digit
+        else:
+            decision = "confirm" if decision_or_digit == "1" else "decline"
+        booking_ref = target.get("id") or target.get("short_code")
         resp = httpx.post(
-            f"{target_rt.rstrip('/')}/internal/bookings/{target['id']}/decision",
+            f"{target_rt.rstrip('/')}/internal/bookings/{booking_ref}/decision",
             json={"decision": decision},
             headers={
                 "X-Runtime-Token": self._rt_token(),
@@ -236,10 +339,13 @@ class ConversationEngine:
         resp.raise_for_status()
         updated = resp.json()["booking"]
         self.bus.upsert_booking(updated)
+        if decision == "confirm":
+            whatsapp.send_customer_update(updated, "confirmed", bus=self.bus)
         verb = "Confirmed ✅" if decision == "confirm" else "Declined ❌"
+        code_part = f"{updated.get('short_code')}: " if updated.get("short_code") else ""
         return self._reply(
             owner_id,
-            f"{verb} {updated['customer_name']} · {updated['service_id']} · ₹{updated['quote_inr']} ({updated['id']}).",
+            f"{code_part}{verb} {updated['customer_name']} · {updated['service_id']} · ₹{updated['quote_inr']} ({updated['id']}).",
         )
 
     def handle_message(
@@ -247,33 +353,59 @@ class ConversationEngine:
         owner_id: str,
         text: str = "",
         image_bytes: bytes | None = None,
+        audio_bytes: bytes | None = None,
+        audio_mime: str | None = None,
         media_label: str | None = None,
         is_demo: bool = False,
         slug_override: str | None = None,
     ) -> dict[str, Any]:
-        """Process an inbound owner message (text and/or image) and return replies + state."""
+        """Process an inbound owner message (text, image, and/or voice note) and return replies + state."""
         clean_text = (text or "").strip()
+        fallback_label = "[Voice note sent]" if audio_bytes is not None else "[Photo sent]"
         self.bus.append_mirror(
             "in",
             owner_id,
-            clean_text or "[Photo sent]",
+            clean_text or fallback_label,
             media_url=media_label,
         )
         sess = self.get_session(owner_id)
         replies: list[str] = []
 
+        # Allow short-code booking approval/decline ('A1 yes' / 'A1 no') from any state
+        sc_parsed = parse_short_code_decision(clean_text) if (clean_text and image_bytes is None and audio_bytes is None) else None
+        if sc_parsed is not None:
+            code, decision = sc_parsed
+            pending_match = [
+                b
+                for b in self.bus.snapshot()["bookings"]
+                if str(b.get("short_code") or "").upper() == code and b.get("status") == "pending"
+            ]
+            if not pending_match:
+                replies.append(self._reply(owner_id, f"No pending booking found for code {code}."))
+                return {"state": sess.state, "replies": replies}
+            target = pending_match[0]
+            stored_rt = (
+                os.environ.get("RUNTIME_PUBLIC_URL")
+                or state.load_state().get("RUNTIME_PUBLIC_URL")
+                or ""
+            ).strip()
+            target_rt = (sess.runtime_url or stored_rt or self._rt_url()).rstrip("/")
+            replies.append(self._decide_pending_booking(owner_id, decision, target, target_rt))
+            return {"state": sess.state, "replies": replies}
+
         if image_bytes is not None:
             spec = extract.extract_shop_spec(image_bytes)
-            updates: dict[str, Any] = {}
+            updates: dict[str, Any] = {"owner_whatsapp": owner_id}
             if is_demo and not spec.is_demo:
                 updates["is_demo"] = True
             if slug_override and slug_override.strip():
                 updates["slug"] = slug_override.strip()
-            if updates:
-                spec = spec.model_copy(update=updates)
+            spec = spec.model_copy(update=updates)
             sess.spec = spec
+            sess.image_bytes = image_bytes
             sess.owner_rules_text = spec.owner_rules_text or ""
             sess.state = "confirm_reading"
+            self.register_shop_owner(spec.slug, owner_id)
             self.bus.update_pipeline(
                 "extract",
                 {
@@ -285,6 +417,30 @@ class ConversationEngine:
             )
             replies.append(self._reply(owner_id, extract.reading_message(spec)))
             return {"state": sess.state, "replies": replies, "spec": spec.model_dump()}
+
+        if audio_bytes is not None:
+            vn = extract.extract_voice_rules(audio_bytes, mime_type=audio_mime)
+            sess.voice_transcript = vn.transcript
+            sess.open_questions = list(vn.open_questions)
+            combined = vn.rules_text.strip() or vn.transcript.strip()
+            if sess.spec is not None:
+                sess.spec = sess.spec.model_copy(update={"voice_transcript": vn.transcript})
+                sess.owner_rules_text = f"{sess.owner_rules_text}\n{combined}".strip() if sess.owner_rules_text else combined
+                if sess.state in ("confirm_reading", "awaiting_rules", "answering_questions"):
+                    sess.state = "awaiting_rules"
+                    clean_text = sess.owner_rules_text
+                else:
+                    replies.append(self._reply(owner_id, f"Heard voice note: {vn.transcript}\nRules: {combined}"))
+                    return {"state": sess.state, "replies": replies, "voice_rules": vn.model_dump()}
+            else:
+                sess.owner_rules_text = combined
+                replies.append(
+                    self._reply(
+                        owner_id,
+                        f"Heard your rules: {combined}\nNow send one photo of your price list to continue.",
+                    )
+                )
+                return {"state": sess.state, "replies": replies, "voice_rules": vn.model_dump()}
 
         if sess.state in ("new", "awaiting_photo"):
             if clean_text in ("1", "2"):
@@ -377,7 +533,63 @@ class ConversationEngine:
                 )
                 return {"state": sess.state, "replies": replies}
 
+            rb = self._run_readback_if_configured(sess)
+            if rb is not None:
+                sess.last_readback = rb
+                self.bus.update_pipeline("readback", rb.model_dump())
+                if rb.disagreements:
+                    sess.state = "answering_readback"
+                    replies.append(self._reply(owner_id, readback.format_disagreements_message(rb)))
+                    return {"state": sess.state, "replies": replies}
+                self._stamp_approval(sess, rb)
+
             replies.extend(self._finalize_and_go_live(sess, report))
+            return {"state": sess.state, "replies": replies}
+
+        if sess.state == "answering_readback":
+            assert sess.spec is not None
+            if clean_text not in ("0", "skip"):
+                combined_rules = (
+                    f"{sess.owner_rules_text}\nOwner read-back clarification: {clean_text}".strip()
+                    if sess.owner_rules_text
+                    else clean_text
+                )
+                sess.owner_rules_text = combined_rules
+                sess.spec = sess.spec.model_copy(update={"owner_rules_text": combined_rules})
+                # Clear open questions once the owner answers them
+                sess.open_questions = []
+                rules_source, report = pipeline.run_rules_and_staging(
+                    sess.spec,
+                    combined_rules,
+                    bus=self.bus,
+                    staging_fn=self._staging_fn,
+                )
+                sess.rules_source = rules_source
+                sess.last_report = report
+                if report.failures:
+                    err_lines = "\n".join(f"- {f}" for f in report.failures[:5])
+                    replies.append(
+                        self._reply(
+                            owner_id,
+                            f"Staging found issues after your clarification:\n{err_lines}\nPlease reply again to fix.",
+                        )
+                    )
+                    return {"state": sess.state, "replies": replies}
+                rb = self._run_readback_if_configured(sess)
+                if rb is not None:
+                    sess.last_readback = rb
+                    self.bus.update_pipeline("readback", rb.model_dump())
+                    if rb.disagreements:
+                        replies.append(self._reply(owner_id, readback.format_disagreements_message(rb)))
+                        return {"state": sess.state, "replies": replies}
+                    self._stamp_approval(sess, rb)
+            else:
+                report = sess.last_report
+                assert report is not None
+                self._stamp_approval(sess, sess.last_readback)
+
+            assert sess.last_report is not None
+            replies.extend(self._finalize_and_go_live(sess, sess.last_report))
             return {"state": sess.state, "replies": replies}
 
         if sess.state == "answering_questions":

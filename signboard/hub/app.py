@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import Any, Callable
 
 import httpx
-from fastapi import FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
+from fastapi import BackgroundTasks, FastAPI, File, Form, Header, HTTPException, Request, Response, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
 
 from signboard import caller_agent, state
@@ -1909,7 +1909,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                 <div class="wa-avatar" aria-hidden="true">S</div>
                 <div>
                   <div class="wa-name">Signboard · Shree Unisex Salon</div>
-                  <div class="wa-status">WhatsApp Business Mirror</div>
+                  <div class="wa-status">WhatsApp simulator (in-browser)</div>
                 </div>
               </div>
               <span style="font-size:11px;color:#CDEAE2">IST</span>
@@ -2366,7 +2366,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       stepCard3.classList.toggle('step-attention', hasPending);
       if (hasPending) {
         step3Hint.textContent = 'Tap 1 to confirm';
-        setTryStatus('Pending booking arrived — tap 1 in Phone Mirror or command strip to confirm.', 'pending');
+        setTryStatus('Pending booking arrived — reply A1 yes / tap 1 in WhatsApp simulator to confirm.', 'pending');
       } else if (hasConfirmed && !askCallerBtn.disabled) {
         step3Hint.textContent = 'Confirmed';
         setTryStatus('Booking confirmed. Chair hold locked and Ed25519 receipt issued.', 'ready');
@@ -2512,7 +2512,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         return wrap('mcp', 'MCP result', `<code>${esc(evt.name)}</code> <code>${esc(txt)}</code>`);
       }
       if (evt.type === 'booking_pending') {
-        return wrap('owner', 'Hold', `Booking <code>${esc(evt.booking_id)}</code> held at ₹${esc(evt.quote_inr)} (${esc(evt.status)}). Reply 1 in Phone Mirror to confirm.`);
+        return wrap('owner', 'Hold', `Booking <code>${esc(evt.booking_id)}</code> held at ₹${esc(evt.quote_inr)} (${esc(evt.status)}). Reply A1 yes / 1 in WhatsApp simulator to confirm.`);
       }
       if (evt.type === 'booking_decided') {
         const src = evt.status === 'confirmed' ? 'owner' : 'error';
@@ -2820,6 +2820,7 @@ def create_hub_app(
     runtime_url: str | None = None,
     runtime_token: str | None = None,
     staging_fn: Callable[[ShopSpec, str], StagingReport] | None = None,
+    readback_fn: Callable[..., Any] | None = None,
 ) -> FastAPI:
     """Create the Signboard Hub FastAPI application."""
     bus = HubEventBus()
@@ -2828,6 +2829,7 @@ def create_hub_app(
         runtime_url=runtime_url,
         runtime_token=runtime_token,
         staging_fn=staging_fn,
+        readback_fn=readback_fn,
     )
 
     caller_lock = threading.Lock()
@@ -2997,15 +2999,25 @@ def create_hub_app(
         file: UploadFile | None = File(default=None),
     ) -> dict[str, Any]:
         image_bytes: bytes | None = None
+        audio_bytes: bytes | None = None
+        audio_mime: str | None = None
         media_label: str | None = None
         if file is not None and file.filename:
-            image_bytes = await file.read()
+            raw_bytes = await file.read()
             media_label = file.filename
+            ct = (file.content_type or "").lower()
+            if ct.startswith("audio/") or file.filename.lower().endswith((".ogg", ".opus", ".mp3", ".m4a", ".wav")):
+                audio_bytes = raw_bytes
+                audio_mime = ct or None
+            else:
+                image_bytes = raw_bytes
         result = await asyncio.to_thread(
             engine.handle_message,
             owner_id=owner_id,
             text=text,
             image_bytes=image_bytes,
+            audio_bytes=audio_bytes,
+            audio_mime=audio_mime,
             media_label=media_label,
             is_demo=is_demo,
             slug_override=shop_slug.strip() or None,
@@ -3151,7 +3163,7 @@ def create_hub_app(
         return engine.delete_shop(slug, sync_runtime=True)
 
     @app.post("/twilio/whatsapp", response_class=PlainTextResponse)
-    async def twilio_whatsapp(request: Request) -> PlainTextResponse:
+    async def twilio_whatsapp(request: Request, background_tasks: BackgroundTasks) -> PlainTextResponse:
         form = await request.form()
         form_items = [(k, str(v)) for k, v in form.multi_items()]
         auth_token = os.environ.get("TWILIO_AUTH_TOKEN", "").strip()
@@ -3166,22 +3178,44 @@ def create_hub_app(
         num_media_raw = str(form.get("NumMedia") or "0").strip()
         num_media = int(num_media_raw) if num_media_raw.isdigit() else 0
         media_url0 = str(form.get("MediaUrl0") or "").strip() or None
+        media_ct0 = str(form.get("MediaContentType0") or "").strip().lower()
+        sid = os.environ.get("TWILIO_ACCOUNT_SID", "").strip()
 
-        image_bytes: bytes | None = None
-        if num_media > 0 and media_url0:
-            sid = os.environ.get("TWILIO_ACCOUNT_SID", "").strip()
-            auth = (sid, auth_token) if (sid and auth_token) else None
-            async with httpx.AsyncClient(timeout=15.0, follow_redirects=True) as client:
-                resp = await client.get(media_url0, auth=auth)
-                resp.raise_for_status()
-                image_bytes = resp.content
-        await asyncio.to_thread(
-            engine.handle_message,
-            owner_id=from_num,
-            text=body,
-            image_bytes=image_bytes,
-            media_label=media_url0,
-        )
+        def _process_in_background() -> None:
+            image_bytes: bytes | None = None
+            audio_bytes: bytes | None = None
+            audio_mime: str | None = None
+            if num_media > 0 and media_url0:
+                auth = (sid, auth_token) if (sid and auth_token) else None
+                try:
+                    with httpx.Client(timeout=30.0, follow_redirects=True) as client:
+                        resp = client.get(media_url0, auth=auth)
+                        resp.raise_for_status()
+                        content = resp.content
+                        ct = media_ct0 or (resp.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+                        if ct.startswith("audio/"):
+                            audio_bytes = content
+                            audio_mime = ct
+                        else:
+                            image_bytes = content
+                except Exception as exc:
+                    engine.bus.append_mirror(
+                        "out",
+                        from_num,
+                        f"Could not download your WhatsApp attachment ({exc}). Please try sending it again.",
+                    )
+                    return
+            engine.handle_message(
+                owner_id=from_num,
+                text=body,
+                image_bytes=image_bytes,
+                audio_bytes=audio_bytes,
+                audio_mime=audio_mime,
+                media_label=media_url0,
+            )
+
+        # Reply 200 immediately so Twilio never hits its 15-second webhook timeout.
+        background_tasks.add_task(_process_in_background)
         return PlainTextResponse("", status_code=200)
 
     @app.post("/api/runtime-event")
@@ -3197,6 +3231,10 @@ def create_hub_app(
         if evt_type == "booking_requested":
             booking = payload.get("booking") or {}
             notified_owner = engine.notify_booking_requested(booking)
+            return {"ok": True, "notified": notified_owner}
+        if evt_type == "booking_expired":
+            booking = payload.get("booking") or {}
+            notified_owner = engine.notify_booking_expired(booking)
             return {"ok": True, "notified": notified_owner}
 
         return {"ok": True, "ignored": evt_type}

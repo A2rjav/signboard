@@ -153,3 +153,59 @@ def send(
         "media_url": media_url,
     }
     return {"ok": True, "twilio_sid": twilio_sid, "entry": entry}
+
+
+def _normalize_phone(phone: str | None) -> str:
+    if not phone:
+        return ""
+    cleaned = phone.strip()
+    if cleaned.lower().startswith("whatsapp:"):
+        cleaned = cleaned.split(":", 1)[1].strip()
+    return "".join(ch for ch in cleaned if ch.isdigit() or ch == "+")
+
+
+def is_customer_phone_allowlisted(phone: str | None) -> bool:
+    """Check whether a customer phone number is on WHATSAPP_CUSTOMER_ALLOWLIST."""
+    from signboard.config import get_settings
+
+    normalized = _normalize_phone(phone)
+    if not normalized:
+        return False
+    allowlist = get_settings().whatsapp_customer_allowlist
+    if not allowlist:
+        return False
+    return normalized in allowlist
+
+
+def send_customer_update(
+    booking: dict[str, Any],
+    status: str,
+    bus: HubEventBus | None = None,
+) -> dict[str, Any]:
+    """Send customer WhatsApp message ONLY for 'confirmed' and 'expired' statuses, allowlist-gated."""
+    if status not in ("confirmed", "expired"):
+        return {"ok": True, "sent": False, "reason": f"Customer notifications disabled for status '{status}'."}
+
+    phone = _normalize_phone(booking.get("customer_phone"))
+    if not phone:
+        return {"ok": True, "sent": False, "reason": "No customer_phone on booking."}
+    if not is_customer_phone_allowlisted(phone):
+        return {"ok": True, "sent": False, "reason": "Customer phone not in WHATSAPP_CUSTOMER_ALLOWLIST."}
+
+    code = booking.get("short_code") or booking.get("id") or ""
+    svc = booking.get("service_id") or "service"
+    if booking.get("variant"):
+        svc = f"{svc} ({booking['variant']})"
+    if status == "confirmed":
+        text = (
+            f"Confirmed ✅ ({code}): {svc} at {booking.get('shop_slug', 'shop')} "
+            f"· {booking.get('start', '')} · ₹{booking.get('quote_inr', '')}."
+        )
+    else:
+        text = (
+            f"Expired ⏰ ({code}): your temporary hold for {svc} at {booking.get('shop_slug', 'shop')} "
+            "expired before the owner confirmed. The slot has been released — please request again anytime."
+        )
+
+    res = send(f"whatsapp:{phone}", text, bus=bus)
+    return {**res, "sent": True, "status": status, "to": f"whatsapp:{phone}"}
