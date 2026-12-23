@@ -226,10 +226,14 @@ def test_unified_root_mcp_find_shops_skips_evening_surcharge(tmp_path: Path, mon
     reset_res = reset_demo.reset_local_demo(db_path=tmp_path / "demo.db", shops_dir=tmp_path / "shops")
     assert len(reset_res["seeded_shops"]) == 5
 
-    # Ensure AST safety on all 5 demo shops' rules.py
+    # Ensure AST safety and honest provenance (no invented read-back proof) on all 5 demo shops
     for spec, rules_src in get_demo_shop_bundles():
         assert rules_gen.validate_rules_ast(rules_src) == []
         assert spec.is_demo is True
+        assert spec.approved_by_owner_on is None
+        assert spec.checked_count == 0
+        assert spec.checked_total == 0
+        assert spec.checked_summary() == "Seeded demo data: read-back test not run"
         assert spec.display_trust_label() == "Demo owner (team member)"
 
     rt_app = create_runtime_app(db_path=tmp_path / "demo.db", shops_dir=tmp_path / "shops")
@@ -302,8 +306,26 @@ def test_unified_root_mcp_find_shops_skips_evening_surcharge(tmp_path: Path, mon
     assert booked["status"] == "pending_owner_approval"
     assert booked["short_code"] == "A1"
     assert booked["expires_at"]
-    assert booked["checked_summary"] == "10/10 checked, approved by owner on 2026-12-23"
+    assert booked["checked_summary"] == "Seeded demo data: read-back test not run"
+    assert booked["approved_by_owner_on"] is None
     assert booked["verification_label"] == "Demo owner (team member)"
+
+    # All surfaces cope cleanly with a seeded shop that has no approval date
+    demo_page = client.get("/s/shree-unisex-salon").text
+    assert "Seeded demo data: read-back test not run" in demo_page
+    assert "Demo owner (team member)" in demo_page
+    assert "approvedByOwnerOn" not in demo_page
+    assert "None" not in demo_page
+    demo_llms = client.get("/s/shree-unisex-salon/llms.txt").text
+    assert "Checked: Seeded demo data: read-back test not run" in demo_llms
+    assert "Owner status: Demo owner (team member)" in demo_llms
+    demo_card = client.get("/s/shree-unisex-salon/.well-known/agent-card.json").json()
+    assert demo_card["signboardProvenance"]["approvedByOwnerOn"] is None
+    assert demo_card["signboardProvenance"]["checkedSummary"] == "Seeded demo data: read-back test not run"
+    assert demo_card["signboardProvenance"]["verificationLabel"] == "Demo owner (team member)"
+    dir_card = client.get("/.well-known/agent-card.json").json()
+    assert dir_card["shops"][0]["approved_by_owner_on"] is None
+    assert dir_card["shops"][0]["checked_summary"] == "Seeded demo data: read-back test not run"
 
 
 def test_short_codes_allowlist_expiry_and_owner_routing(
