@@ -8,3 +8,5 @@ data/shops/
 .pytest_cache/
 agy_*.log
 video/build/
+AGENT_TASK_*.md
+U2_*_REPORT.md
