@@ -66,11 +66,11 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                 "variant": {"type": ["string", "null"], "description": "Optional variant name."},
                 "start": {"type": "string", "description": "ISO-8601 start datetime in IST."},
                 "customer_name": {"type": "string", "description": "Customer name."},
-                "customer_phone": {"type": ["string", "null"], "description": "Optional customer WhatsApp phone number (receives confirmed/expired updates if allowlisted)."},
+                "customer_phone": {"type": "string", "description": "Required customer phone or WhatsApp number (ask the customer for it before calling request_booking)."},
                 "note": {"type": ["string", "null"], "description": "Optional note for the shop owner."},
                 "agent_name": {"type": ["string", "null"], "description": "Optional name of the calling AI assistant."},
             },
-            "required": ["service_id", "start", "customer_name"],
+            "required": ["service_id", "start", "customer_name", "customer_phone"],
             "additionalProperties": False,
         },
     },
@@ -468,7 +468,8 @@ def _execute_tool(
             variant = str(variant).strip() or None
         start_raw = str(args.get("start") or "").strip()
         customer_name = str(args.get("customer_name") or "").strip()
-        customer_phone = str(args.get("customer_phone") or "").strip() or None
+        raw_phone = args.get("customer_phone")
+        customer_phone = str(raw_phone).strip() if raw_phone is not None else ""
         note = str(args.get("note") or "")[:MAX_NOTE_LEN]
         agent_name = args.get("agent_name")
         if agent_name is not None:
@@ -476,6 +477,11 @@ def _execute_tool(
 
         if not customer_name:
             return {"status": "error", "message": "customer_name is required"}
+        if not customer_phone or customer_phone.lower() in ("null", "none"):
+            return {
+                "status": "error",
+                "message": "customer_phone is required. Please ask the customer for their phone number and pass customer_phone.",
+            }
 
         svc = _find_service(spec, service_id)
         if svc is None:

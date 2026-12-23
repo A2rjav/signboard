@@ -157,6 +157,7 @@ def test_hub_onboarding_and_booking_flow(
                     "variant": "Gents",
                     "start": slot_iso,
                     "customer_name": "Rohan",
+                    "customer_phone": "+919900011122",
                     "agent_name": "Claude",
                 },
             },

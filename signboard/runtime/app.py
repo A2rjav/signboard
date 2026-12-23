@@ -209,6 +209,19 @@ def create_runtime_app(
                 status_code=400,
             )
 
+        clean_phone = customer_phone.strip()
+        if not clean_phone:
+            return HTMLResponse(
+                render_booking_page(
+                    spec,
+                    _base_url(request),
+                    shop.get("wellknown_status"),
+                    "Customer phone number is required. Please enter your phone number.",
+                    feedback_is_error=True,
+                ),
+                status_code=400,
+            )
+
         cap = rules_worker.capacity(rules_path, start_dt.isoformat())
         booking, _ = store.create_booking_with_hold(
             shop_slug=slug,
@@ -218,7 +231,7 @@ def create_runtime_app(
             duration_min=svc.duration_min,
             capacity_chairs=cap,
             customer_name=customer_name.strip() or "Guest",
-            customer_phone=customer_phone.strip() or None,
+            customer_phone=clean_phone,
             customer_note=note[:2000],
             channel="web",
             agent_name=None,
@@ -346,9 +359,18 @@ def create_runtime_app(
         _verify_token(x_runtime_token)
         if body.decision not in ("confirm", "decline"):
             raise HTTPException(status_code=400, detail="decision must be 'confirm' or 'decline'")
+        existing = store.get_booking(booking_id)
+        if existing is None:
+            raise HTTPException(status_code=404, detail=f"Booking '{booking_id}' not found")
         booking = store.decide_booking(booking_id, body.decision)
         if booking is None:
             raise HTTPException(status_code=404, detail=f"Booking '{booking_id}' not found")
+        expected_status = "confirmed" if body.decision == "confirm" else "declined"
+        if existing.status != "pending" or booking.status != expected_status:
+            raise HTTPException(
+                status_code=409,
+                detail=f"{booking.short_code or booking.id} already {booking.status}",
+            )
         return {"ok": True, "booking": booking.model_dump()}
 
     @app.get("/internal/bookings")

@@ -868,3 +868,145 @@ def test_independent_read_no_leak_voice_before_photo_and_session_lock(
     assert race_sess.voice_transcript == "CONCURRENT_VOICE"
     assert "CONCURRENT_RULE" in race_sess.owner_rules_text
     assert race_sess.state == "confirm_reading"
+
+
+def test_booking_safety_owner_check_expiry_and_required_phone(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SIGNBOARD_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SIGNBOARD_SHOPS_DIR", str(tmp_path / "shops"))
+    monkeypatch.setenv("RUNTIME_TOKEN", "safe-tok")
+
+    reset_demo.reset_local_demo(db_path=tmp_path / "rt.db", shops_dir=tmp_path / "rt_shops")
+    rt_app = create_runtime_app(db_path=tmp_path / "rt.db", shops_dir=tmp_path / "rt_shops")
+    rt_client = TestClient(rt_app)
+
+    monkeypatch.setattr(
+        conv_mod.httpx,
+        "post",
+        lambda url, **kw: rt_client.post(url.replace("http://127.0.0.1:8801", ""), **kw),
+    )
+
+    hub_app = create_hub_app(runtime_url="http://127.0.0.1:8801", runtime_token="safe-tok")
+    hub_client = TestClient(hub_app)
+    engine = hub_app.state.engine
+    engine.register_shop_owner("shree-unisex-salon", "whatsapp:+918800000001")
+    engine.get_session("whatsapp:+918800000001")
+
+    # 1. Unknown shop does NOT fall back to first session
+    assert engine.find_owner_for_shop("unknown-shop-slug") is None
+
+    sat_6pm = _next_saturday_iso(18, 0)
+
+    # 2. Missing customer_phone rejected on MCP and web form
+    mcp_no_phone = rt_client.post(
+        "/s/shree-unisex-salon/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {
+                "name": "request_booking",
+                "arguments": {
+                    "service_id": "haircut-gents-ladies",
+                    "variant": "Gents",
+                    "start": sat_6pm,
+                    "customer_name": "Rohan",
+                },
+            },
+        },
+    ).json()
+    err_payload = json.loads(mcp_no_phone["result"]["content"][0]["text"])
+    assert err_payload["status"] == "error"
+    assert "customer_phone" in err_payload["message"]
+    assert "ask the customer" in err_payload["message"].lower()
+
+    web_no_phone = rt_client.post(
+        "/s/shree-unisex-salon/book",
+        data={
+            "service_choice": "haircut-gents-ladies::Gents",
+            "start": sat_6pm,
+            "customer_name": "Rohan",
+            "customer_phone": "",
+        },
+    )
+    assert web_no_phone.status_code == 400
+    assert "phone number is required" in web_no_phone.text.lower()
+
+    # 3. Wrong WhatsApp number sending "A1 yes" gets refused and booking stays pending
+    b1, _ = rt_app.state.store.create_booking_with_hold(
+        shop_slug="shree-unisex-salon",
+        service_id="haircut-gents-ladies",
+        variant="Gents",
+        start_iso=sat_6pm,
+        duration_min=30,
+        capacity_chairs=2,
+        customer_name="Rohan",
+        customer_phone="+919900011122",
+        customer_note="",
+        channel="agent",
+        agent_name="Claude",
+        quote_inr=300,
+    )
+    assert b1 is not None and b1.short_code == "A1"
+    hub_client.post(
+        "/api/runtime-event",
+        json={"type": "booking_requested", "booking": b1.model_dump()},
+        headers={"X-Runtime-Token": "safe-tok"},
+    )
+
+    r_stranger = hub_client.post(
+        "/api/mirror/send",
+        data={"owner_id": "whatsapp:+919999999999", "text": "A1 yes"},
+    )
+    assert r_stranger.status_code == 200
+    assert "Refused" in r_stranger.json()["replies"][0]
+    assert rt_app.state.store.get_booking(b1.id).status == "pending"
+
+    # Real owner confirms -> succeeds; repeating "A1 no" after confirmed is rejected as already confirmed
+    r_owner = hub_client.post(
+        "/api/mirror/send",
+        data={"owner_id": "whatsapp:+918800000001", "text": "A1 yes"},
+    )
+    assert "Confirmed ✅" in r_owner.json()["replies"][0]
+    r_repeat = hub_client.post(
+        "/api/mirror/send",
+        data={"owner_id": "whatsapp:+918800000001", "text": "A1 no"},
+    )
+    assert "A1 already confirmed" in r_repeat.json()["replies"][0]
+    assert rt_app.state.store.get_booking(b1.id).status == "confirmed"
+
+    # 4. Expired hold cannot be confirmed or declined
+    b2, _ = rt_app.state.store.create_booking_with_hold(
+        shop_slug="shree-unisex-salon",
+        service_id="haircut-gents-ladies",
+        variant="Gents",
+        start_iso=sat_6pm,
+        duration_min=30,
+        capacity_chairs=2,
+        customer_name="Meera",
+        customer_phone="+919900011123",
+        customer_note="",
+        channel="agent",
+        agent_name="Claude",
+        quote_inr=300,
+        hold_ttl_seconds=5,
+    )
+    assert b2 is not None and b2.short_code == "A2"
+    hub_client.post(
+        "/api/runtime-event",
+        json={"type": "booking_requested", "booking": b2.model_dump()},
+        headers={"X-Runtime-Token": "safe-tok"},
+    )
+    # Simulate clock past hold expiry directly in store
+    future_iso = (datetime.now(IST) + timedelta(seconds=60)).isoformat()
+    dec_exp = rt_app.state.store.decide_booking(b2.id, "confirm", now_iso=future_iso)
+    assert dec_exp is not None and dec_exp.status == "expired"
+
+    # Hub reply for A2 also reports already expired
+    r_exp = hub_client.post(
+        "/api/mirror/send",
+        data={"owner_id": "whatsapp:+918800000001", "text": "A2 yes"},
+    )
+    assert "A2 already expired" in r_exp.json()["replies"][0]

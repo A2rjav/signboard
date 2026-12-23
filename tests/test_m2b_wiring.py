@@ -329,6 +329,7 @@ def test_boxlite_deploy_wellknown_claim_and_hub_polling_fallback(
                     "variant": "Gents",
                     "start": _next_open_iso(),
                     "customer_name": "Meera",
+                    "customer_phone": "+919900011122",
                     "agent_name": "Claude",
                 },
             },
@@ -438,6 +439,7 @@ def test_caller_wellknown_filter_and_two_party_receipt(
                                 "variant": "Gents",
                                 "start": slot_iso,
                                 "customer_name": "Rohan",
+                                "customer_phone": "+919900011122",
                             },
                         }
                     ],
@@ -551,6 +553,7 @@ def test_hub_confirm_polled_booking_without_prior_onboarding_and_tools_helper(
                     "variant": "Gents",
                     "start": _next_open_iso(),
                     "customer_name": "Kiran",
+                    "customer_phone": "+919900011122",
                 },
             },
         },

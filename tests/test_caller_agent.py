@@ -88,6 +88,7 @@ def test_caller_agent_books_and_polls_confirmed(
                                 "variant": "Gents",
                                 "start": slot_iso,
                                 "customer_name": "Rohan",
+                                "customer_phone": "+919900011122",
                             },
                         }
                     ],

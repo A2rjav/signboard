@@ -136,6 +136,13 @@ def _parse_owner_price_answer(text: str) -> int | None:
     return None
 
 
+def _normalize_owner_id(owner_id: str | None) -> str:
+    s = (owner_id or "").strip()
+    if s.lower().startswith("whatsapp:"):
+        s = s.split(":", 1)[1].strip()
+    return s.lower()
+
+
 def _is_local_url(url: str) -> bool:
     if not url:
         return True
@@ -267,8 +274,6 @@ class ConversationEngine:
             for owner_id, sess in self.sessions.items():
                 if sess.spec and sess.spec.slug == shop_slug:
                     return sess.spec.owner_whatsapp or owner_id
-            if self.sessions:
-                return next(iter(self.sessions))
         return None
 
     def notify_booking_requested(self, booking: dict[str, Any]) -> str | None:
@@ -488,6 +493,18 @@ class ConversationEngine:
             },
             timeout=10.0,
         )
+        if resp.status_code == 409:
+            try:
+                detail = str(resp.json().get("detail") or "").strip()
+            except Exception:
+                detail = ""
+            code_label = target.get("short_code") or booking_ref
+            msg = detail or f"{code_label} already settled"
+            for st_name in ("expired", "confirmed", "declined"):
+                if st_name in msg.lower():
+                    self.bus.upsert_booking({**target, "status": st_name})
+                    break
+            return self._reply(owner_id, msg if msg.endswith(".") else f"{msg}.")
         resp.raise_for_status()
         updated = resp.json()["booking"]
         self.bus.upsert_booking(updated)
@@ -551,15 +568,27 @@ class ConversationEngine:
         sc_parsed = parse_short_code_decision(clean_text) if (clean_text and image_bytes is None and audio_bytes is None) else None
         if sc_parsed is not None:
             code, decision = sc_parsed
-            pending_match = [
+            matches = [
                 b
-                for b in self.bus.snapshot()["bookings"]
-                if str(b.get("short_code") or "").upper() == code and b.get("status") == "pending"
+                for b in reversed(self.bus.snapshot()["bookings"])
+                if str(b.get("short_code") or "").upper() == code
             ]
-            if not pending_match:
-                replies.append(self._reply(owner_id, f"No pending booking found for code {code}."))
+            if not matches:
+                replies.append(self._reply(owner_id, f"No booking found for code {code}."))
                 return {"state": sess.state, "replies": replies}
-            target = pending_match[0]
+            target = next((b for b in matches if b.get("status") == "pending"), matches[0])
+            expected_owner = self.find_owner_for_shop(str(target.get("shop_slug") or ""))
+            if expected_owner is None or _normalize_owner_id(owner_id) != _normalize_owner_id(expected_owner):
+                replies.append(
+                    self._reply(
+                        owner_id,
+                        f"Refused: only the owner of {target.get('shop_slug') or code} can decide {code}.",
+                    )
+                )
+                return {"state": sess.state, "replies": replies}
+            if target.get("status") != "pending":
+                replies.append(self._reply(owner_id, f"{code} already {target.get('status')}."))
+                return {"state": sess.state, "replies": replies}
             stored_rt = (
                 os.environ.get("RUNTIME_PUBLIC_URL")
                 or state.load_state().get("RUNTIME_PUBLIC_URL")
@@ -655,6 +684,11 @@ class ConversationEngine:
                     b
                     for b in reversed(self.bus.snapshot()["bookings"])
                     if b.get("status") == "pending"
+                    and (
+                        self.find_owner_for_shop(str(b.get("shop_slug") or "")) is None
+                        or _normalize_owner_id(self.find_owner_for_shop(str(b.get("shop_slug") or "")))
+                        == _normalize_owner_id(owner_id)
+                    )
                 ]
                 if pending:
                     stored_rt = (state.load_state().get("RUNTIME_PUBLIC_URL") or "").strip()
