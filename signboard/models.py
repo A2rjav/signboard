@@ -74,13 +74,17 @@ class ShopSpec(BaseModel):
         return slugify(str(v))
 
     def checked_summary(self) -> str | None:
-        """Return e.g. '10/10 checked, approved by owner on 2026-12-23' when approved."""
+        """Return e.g. '10/10 checked, approved by owner on 2026-12-23' when approved, or demo notice when unrun."""
         parts: list[str] = []
         if self.checked_total > 0:
             parts.append(f"{self.checked_count}/{self.checked_total} checked")
         if self.approved_by_owner_on:
             parts.append(f"approved by owner on {self.approved_by_owner_on}")
-        return ", ".join(parts) if parts else None
+        if parts:
+            return ", ".join(parts)
+        if self.is_demo:
+            return "Seeded demo data: read-back test not run"
+        return None
 
     def display_trust_label(self) -> str:
         """Return an honest ownership label — never an unearned 'verified' badge."""

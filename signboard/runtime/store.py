@@ -607,26 +607,52 @@ class RuntimeStore:
                 expired.append(b)
         return expired
 
-    def decide_booking(self, booking_id: str, decision: str) -> Booking | None:
-        """Confirm or decline a pending booking (by id or short code) and update/release its hold."""
+    def decide_booking(
+        self,
+        booking_id: str,
+        decision: str,
+        *,
+        now_iso: str | None = None,
+    ) -> Booking | None:
+        """Confirm or decline a pending, non-expired booking (by id or short code)."""
         if decision not in ("confirm", "decline"):
             raise ValueError(f"Invalid decision: {decision}")
         new_status = "confirmed" if decision == "confirm" else "declined"
         hold_status = "confirmed" if decision == "confirm" else "released"
         resolved_id: str | None = None
+        cutoff = parse_iso_ist(now_iso) if now_iso else now_ist()
 
         with self._lock:
             conn = self._connect()
             try:
                 conn.execute("BEGIN IMMEDIATE")
                 row = conn.execute(
-                    "SELECT * FROM bookings WHERE id = ? OR UPPER(short_code) = UPPER(?)",
+                    "SELECT * FROM bookings WHERE id = ? OR UPPER(short_code) = UPPER(?) ORDER BY created_at DESC LIMIT 1",
                     (booking_id, booking_id),
                 ).fetchone()
                 if not row:
                     conn.execute("ROLLBACK")
                     return None
                 resolved_id = str(row["id"])
+                cur_status = str(row["status"])
+                if cur_status == "pending" and row["expires_at"]:
+                    try:
+                        if parse_iso_ist(str(row["expires_at"])) <= cutoff:
+                            conn.execute(
+                                "UPDATE bookings SET status = 'expired' WHERE id = ?",
+                                (resolved_id,),
+                            )
+                            conn.execute(
+                                "UPDATE slot_holds SET status = 'released' WHERE booking_id = ?",
+                                (resolved_id,),
+                            )
+                            conn.execute("COMMIT")
+                            return self.get_booking(resolved_id)
+                    except ValueError:
+                        pass
+                if cur_status != "pending":
+                    conn.execute("ROLLBACK")
+                    return self._row_to_booking(row)
                 conn.execute(
                     "UPDATE bookings SET status = ? WHERE id = ?",
                     (new_status, resolved_id),

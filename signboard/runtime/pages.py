@@ -1037,8 +1037,8 @@ def render_booking_page(
             <label for="customer_name">Your name</label>
             <input id="customer_name" name="customer_name" type="text" required placeholder="e.g. Rohan" />
 
-            <label for="customer_phone">WhatsApp number (optional — for confirmed/expired updates)</label>
-            <input id="customer_phone" name="customer_phone" type="tel" placeholder="e.g. +91 98450 12345" />
+            <label for="customer_phone">Phone / WhatsApp number (required)</label>
+            <input id="customer_phone" name="customer_phone" type="tel" required placeholder="e.g. +91 98450 12345" />
 
             <label for="note">Notes (optional)</label>
             <textarea id="note" name="note" rows="2" placeholder="Any preference..."></textarea>

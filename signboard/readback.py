@@ -277,11 +277,28 @@ QUESTIONS:
 
 
 def _extract_int_inr(text: str) -> int | None:
-    m = re.search(r"(?:₹|rs\.?|inr)\s*(\d+)", text or "", flags=re.IGNORECASE)
+    """Extract an integer INR amount ONLY from explicitly currency-marked phrases (never clock times or bare prose numbers)."""
+    if not text:
+        return None
+    m = re.search(r"(?:₹|rs\.?|inr)\s*(\d+(?:,\d+)*)(?!\s*:)", text, flags=re.IGNORECASE)
     if m:
-        return int(m.group(1))
-    m2 = re.search(r"\b(\d{2,5})\b", text or "")
-    return int(m2.group(1)) if m2 else None
+        return int(m.group(1).replace(",", ""))
+    m2 = re.search(r"\b(\d+(?:,\d+)*)\s*(?:rupees?|rs\.?|inr)\b", text, flags=re.IGNORECASE)
+    if m2:
+        return int(m2.group(1).replace(",", ""))
+    return None
+
+
+_UNKNOWN_TEXT_RE = re.compile(
+    r"\b(?:unknown|not clearly stated|not stated|not found|not specified|not mentioned|"
+    r"unclear|unable to|cannot determine|can't tell|no information|n/a|don't know|dont know|"
+    r"see published catalog)\b|\(missing\)",
+    flags=re.IGNORECASE,
+)
+
+
+def _is_unknown_text(text: str | None) -> bool:
+    return bool(_UNKNOWN_TEXT_RE.search(text or ""))
 
 
 def answer_from_published(
@@ -452,7 +469,9 @@ def compare_readback_answers(
         pub_price = pub.price_inr if pub.price_inr is not None else _extract_int_inr(pub.answer)
 
         # Open question / explicit gap from raw reader
-        if q.category == "voice_open_question" and (raw.price_inr is None and raw.available is None):
+        if q.category == "voice_open_question" and (
+            (raw.price_inr is None and raw.available is None) or _is_unknown_text(raw.answer)
+        ):
             disagreements.append(
                 ReadbackDisagreement(
                     question_id=q.id,
@@ -464,7 +483,7 @@ def compare_readback_answers(
             )
             continue
 
-        # Availability mismatch (e.g. open vs closed)
+        # Availability mismatch or unknown availability
         if raw.available is not None and pub.available is not None and raw.available != pub.available:
             disagreements.append(
                 ReadbackDisagreement(
@@ -476,8 +495,51 @@ def compare_readback_answers(
                 )
             )
             continue
+        if q.category in ("hours", "last_slot"):
+            if (raw.available is None) != (pub.available is None):
+                disagreements.append(
+                    ReadbackDisagreement(
+                        question_id=q.id,
+                        question=q.question,
+                        raw_answer=raw.answer,
+                        published_answer=pub.answer,
+                        reason="One reader could not determine availability; owner confirmation needed.",
+                    )
+                )
+                continue
+            if raw.available is None and pub.available is None:
+                disagreements.append(
+                    ReadbackDisagreement(
+                        question_id=q.id,
+                        question=q.question,
+                        raw_answer=raw.answer,
+                        published_answer=pub.answer,
+                        reason="Both readers returned unknown availability; owner confirmation needed.",
+                    )
+                )
+                continue
 
-        # Price mismatch (catches e.g. ₹300 misread as ₹800 or missed evening surcharge)
+        # Explicit unknown/gap phrases from either or both readers
+        raw_unk = _is_unknown_text(raw.answer)
+        pub_unk = _is_unknown_text(pub.answer)
+        if raw_unk or pub_unk:
+            reason = (
+                "Both readers returned unknown; owner confirmation needed."
+                if (raw_unk and pub_unk)
+                else "One reader returned unknown while the other gave an answer."
+            )
+            disagreements.append(
+                ReadbackDisagreement(
+                    question_id=q.id,
+                    question=q.question,
+                    raw_answer=raw.answer,
+                    published_answer=pub.answer,
+                    reason=reason,
+                )
+            )
+            continue
+
+        # Price mismatch or missing price (catches e.g. ₹300 misread as ₹800, or both unknown)
         if q.category in ("pricing", "evening_rule", "combo") or (raw_price is not None or pub_price is not None):
             if raw_price is not None and pub_price is not None:
                 if raw_price != pub_price:
@@ -491,7 +553,7 @@ def compare_readback_answers(
                         )
                     )
                     continue
-            elif (raw_price is None) != (pub_price is None) and q.category in ("pricing", "evening_rule", "combo"):
+            elif (raw_price is None) != (pub_price is None):
                 disagreements.append(
                     ReadbackDisagreement(
                         question_id=q.id,
@@ -499,6 +561,53 @@ def compare_readback_answers(
                         raw_answer=raw.answer,
                         published_answer=pub.answer,
                         reason="One reader found a price while the other found a gap.",
+                    )
+                )
+                continue
+            elif q.category in ("pricing", "evening_rule", "combo"):
+                if not (raw.available is False and pub.available is False):
+                    disagreements.append(
+                        ReadbackDisagreement(
+                            question_id=q.id,
+                            question=q.question,
+                            raw_answer=raw.answer,
+                            published_answer=pub.answer,
+                            reason="Both readers returned unknown price; owner confirmation needed.",
+                        )
+                    )
+                    continue
+
+        # Catch-all for both-unknown unstructured answers (neither price nor availability known)
+        if (
+            raw.price_inr is None
+            and raw_price is None
+            and raw.available is None
+            and pub.price_inr is None
+            and pub_price is None
+            and pub.available is None
+        ):
+            if q.category == "capacity":
+                raw_cnt = re.search(r"\b(\d+)\b(?!\s*:)", raw.answer or "")
+                pub_cnt = re.search(r"\b(\d+)\b(?!\s*:)", pub.answer or "")
+                if not (raw_cnt and pub_cnt and int(raw_cnt.group(1)) == int(pub_cnt.group(1))):
+                    disagreements.append(
+                        ReadbackDisagreement(
+                            question_id=q.id,
+                            question=q.question,
+                            raw_answer=raw.answer,
+                            published_answer=pub.answer,
+                            reason="Capacity mismatch or unknown; owner confirmation needed.",
+                        )
+                    )
+                    continue
+            else:
+                disagreements.append(
+                    ReadbackDisagreement(
+                        question_id=q.id,
+                        question=q.question,
+                        raw_answer=raw.answer,
+                        published_answer=pub.answer,
+                        reason="Both readers returned unknown; owner confirmation needed.",
                     )
                 )
                 continue
@@ -557,7 +666,7 @@ def run_readback_test(
         questions,
         image_bytes=image_bytes,
         voice_transcript=voice_transcript or spec.voice_transcript,
-        owner_rules_text=owner_rules_text or spec.owner_rules_text,
+        owner_rules_text=owner_rules_text,
     )
     published_answers = answer_from_published(
         questions,

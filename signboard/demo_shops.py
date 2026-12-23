@@ -125,8 +125,8 @@ def unknown_policies() -> list[str]:
 '''
 
 
-def get_demo_shop_bundles(approved_date: str = "2026-12-23") -> list[tuple[ShopSpec, str]]:
-    """Return all 5 demo shop (ShopSpec, rules_source) bundles."""
+def get_demo_shop_bundles() -> list[tuple[ShopSpec, str]]:
+    """Return all 5 demo shop (ShopSpec, rules_source) bundles without invented read-back proof."""
     bundles: list[tuple[ShopSpec, str]] = []
 
     # 1. Shree Unisex Salon (Indiranagar) — ₹300 haircut, +₹50 after 7pm, closed Tuesday
@@ -138,9 +138,9 @@ def get_demo_shop_bundles(approved_date: str = "2026-12-23") -> list[tuple[ShopS
                 "category_type": "salon",
                 "owner_whatsapp": "whatsapp:+910000000001",
                 "is_demo": True,
-                "approved_by_owner_on": approved_date,
-                "checked_count": 10,
-                "checked_total": 10,
+                "approved_by_owner_on": None,
+                "checked_count": 0,
+                "checked_total": 0,
                 "verification_label": "Demo owner (team member)",
             }
         )
@@ -156,9 +156,6 @@ def get_demo_shop_bundles(approved_date: str = "2026-12-23") -> list[tuple[ShopS
             chairs=2,
             owner_rules_text="Tuesday closed, after 7pm ₹50 extra, 2 chairs",
             is_demo=True,
-            approved_by_owner_on=approved_date,
-            checked_count=10,
-            checked_total=10,
             verification_label="Demo owner (team member)",
             services=[
                 Service(
@@ -191,9 +188,6 @@ def get_demo_shop_bundles(approved_date: str = "2026-12-23") -> list[tuple[ShopS
         chairs=2,
         owner_rules_text="Wednesday closed, after 6pm ₹100 peak-hour extra, 2 chairs",
         is_demo=True,
-        approved_by_owner_on=approved_date,
-        checked_count=10,
-        checked_total=10,
         verification_label="Demo owner (team member)",
         services=[
             Service(
@@ -239,9 +233,6 @@ def get_demo_shop_bundles(approved_date: str = "2026-12-23") -> list[tuple[ShopS
         chairs=3,
         owner_rules_text="Sunday closed, flat rate all day (no evening surcharge), 3 chairs",
         is_demo=True,
-        approved_by_owner_on=approved_date,
-        checked_count=10,
-        checked_total=10,
         verification_label="Demo owner (team member)",
         services=[
             Service(
@@ -277,9 +268,6 @@ def get_demo_shop_bundles(approved_date: str = "2026-12-23") -> list[tuple[ShopS
         chairs=2,
         owner_rules_text="Sunday closed, 2 consultation rooms, walk-in or appointment",
         is_demo=True,
-        approved_by_owner_on=approved_date,
-        checked_count=9,
-        checked_total=9,
         verification_label="Demo owner (team member)",
         services=[
             Service(
@@ -322,9 +310,6 @@ def get_demo_shop_bundles(approved_date: str = "2026-12-23") -> list[tuple[ShopS
         chairs=4,
         owner_rules_text="Sunday closed, 4 seats per doubt-clearing slot, 3 PM to 8 PM",
         is_demo=True,
-        approved_by_owner_on=approved_date,
-        checked_count=8,
-        checked_total=8,
         verification_label="Demo owner (team member)",
         services=[
             Service(

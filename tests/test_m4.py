@@ -122,6 +122,7 @@ def test_favicon_and_shop_slug_override_and_delete(
     monkeypatch.setenv("SIGNBOARD_SHOPS_DIR", str(tmp_path / "shops"))
     monkeypatch.setenv("RUNTIME_TOKEN", "m4-tok")
     monkeypatch.setenv("ADMIN_TOKEN", "m4-adm")
+    monkeypatch.setenv("READBACK_ENABLED", "0")
 
     rt_app = create_runtime_app(db_path=tmp_path / "rt.db", shops_dir=tmp_path / "rt_shops")
     rt_client = TestClient(rt_app)

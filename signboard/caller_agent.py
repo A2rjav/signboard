@@ -539,6 +539,7 @@ def run_caller(
     use_wellknown: bool = False,
     receipt: bool = False,
     customer_name: str = "Rohan",
+    customer_phone: str | None = None,
     agent_name: str = "SignboardCaller",
     poll_interval_s: float = 2.0,
     max_wait_s: float = 300.0,
@@ -660,6 +661,8 @@ def run_caller(
                 fn_args = dict(call.get("args") or {})
                 if fn_name == "request_booking":
                     fn_args.setdefault("customer_name", customer_name)
+                    if customer_phone:
+                        fn_args.setdefault("customer_phone", customer_phone)
                     fn_args.setdefault("agent_name", agent_name)
                 print(f"[Caller] -> Tool call: {fn_name}({json.dumps(fn_args, ensure_ascii=False)})")
                 _emit(event_cb, {"type": "tool_call", "name": fn_name, "args": fn_args})

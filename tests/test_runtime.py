@@ -188,6 +188,7 @@ async def test_official_mcp_streamable_http_client_and_race(tmp_path: Path, samp
                         "variant": "Gents",
                         "start": slot_iso,
                         "customer_name": f"Customer {i}",
+                        "customer_phone": f"+9199000111{i:02d}",
                         "agent_name": "RaceTest",
                     },
                 },
