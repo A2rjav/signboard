@@ -70,12 +70,16 @@ def _call_gemini(
     prompt: str,
     schema: type[BaseModel] | dict[str, Any],
     image_data: tuple[bytes, str] | None,
+    extra_media: tuple[bytes, str] | None = None,
 ) -> Any:
     """Execute a real Gemini structured JSON request."""
     client = get_client()
     contents: list[Any] = [prompt]
     if image_data is not None:
         raw, mime = image_data
+        contents.append(types.Part.from_bytes(data=raw, mime_type=mime))
+    if extra_media is not None:
+        raw, mime = extra_media
         contents.append(types.Part.from_bytes(data=raw, mime_type=mime))
 
     config = types.GenerateContentConfig(
@@ -163,6 +167,43 @@ def json_call(
     else:
         logger.info("LLM cache miss: %s (%s)", key[:12], model)
         payload = _call_gemini(model=model, prompt=prompt, schema=schema, image_data=image_data)
+        cache_path.parent.mkdir(parents=True, exist_ok=True)
+        cache_path.write_text(
+            json.dumps({"model": model, "key": key, "response": payload}, indent=2, ensure_ascii=False),
+            encoding="utf-8",
+        )
+
+    if isinstance(schema, type) and issubclass(schema, BaseModel):
+        return schema.model_validate(payload)
+    return payload
+
+
+def json_call_media(
+    prompt: str,
+    schema: type[BaseModel] | dict[str, Any],
+    media_bytes: bytes,
+    mime_type: str,
+    fast: bool = False,
+) -> BaseModel | dict[str, Any]:
+    """Call Gemini with structured JSON output and raw audio/image media bytes, cached on disk."""
+    settings = get_settings()
+    model = settings.gemini_model_fast if fast else settings.gemini_model
+    key = compute_cache_key(model=model, prompt=f"{mime_type}:{prompt}", image_bytes=media_bytes)
+    cache_path = settings.cache_dir / f"{key}.json"
+
+    if cache_path.exists():
+        logger.info("LLM media cache hit: %s (%s)", key[:12], model)
+        cached = json.loads(cache_path.read_text(encoding="utf-8"))
+        payload = cached["response"] if isinstance(cached, dict) and "response" in cached else cached
+    else:
+        logger.info("LLM media cache miss: %s (%s)", key[:12], model)
+        payload = _call_gemini(
+            model=model,
+            prompt=prompt,
+            schema=schema,
+            image_data=None,
+            extra_media=(media_bytes, mime_type),
+        )
         cache_path.parent.mkdir(parents=True, exist_ok=True)
         cache_path.write_text(
             json.dumps({"model": model, "key": key, "response": payload}, indent=2, ensure_ascii=False),

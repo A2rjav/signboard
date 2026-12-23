@@ -52,19 +52,45 @@ class ShopSpec(BaseModel):
     name: str
     area: str = ""
     city: str = "Bengaluru"
+    category_type: Literal["salon", "clinic", "tuition", "other"] = "salon"
     phone_display: str | None = None
+    owner_whatsapp: str | None = None
     services: list[Service] = Field(default_factory=list)
     hours: Hours = Field(default_factory=Hours)
     chairs: int = Field(default=2, ge=1)
     owner_rules_text: str = ""
+    voice_transcript: str = ""
     currency: str = "INR"
     spec_version: int = Field(default=1, ge=1)
     is_demo: bool = False
+    approved_by_owner_on: str | None = None
+    checked_count: int = Field(default=0, ge=0)
+    checked_total: int = Field(default=0, ge=0)
+    verification_label: str | None = None
 
     @field_validator("slug", mode="before")
     @classmethod
     def _normalize_slug(cls, v: str) -> str:
         return slugify(str(v))
+
+    def checked_summary(self) -> str | None:
+        """Return e.g. '10/10 checked, approved by owner on 2026-12-23' when approved."""
+        parts: list[str] = []
+        if self.checked_total > 0:
+            parts.append(f"{self.checked_count}/{self.checked_total} checked")
+        if self.approved_by_owner_on:
+            parts.append(f"approved by owner on {self.approved_by_owner_on}")
+        return ", ".join(parts) if parts else None
+
+    def display_trust_label(self) -> str:
+        """Return an honest ownership label — never an unearned 'verified' badge."""
+        if self.verification_label:
+            return self.verification_label
+        if self.is_demo:
+            return "Demo owner (team member)"
+        if self.approved_by_owner_on:
+            return f"Approved by owner on {self.approved_by_owner_on}"
+        return "Pending owner approval"
 
 
 class Booking(BaseModel):
@@ -74,12 +100,51 @@ class Booking(BaseModel):
     variant: str | None = None
     start: str
     customer_name: str
+    customer_phone: str | None = None
     customer_note: str = ""
+    short_code: str | None = None
+    expires_at: str | None = None
     channel: Literal["web", "agent"] = "agent"
     agent_name: str | None = None
     status: Literal["pending", "confirmed", "declined", "expired"] = "pending"
     quote_inr: int = Field(ge=0)
     created_at: str
+
+
+class ReadbackQuestion(BaseModel):
+    id: str
+    question: str
+    service_id: str | None = None
+    variant: str | None = None
+    when_iso: str | None = None
+    category: str = "pricing"
+
+
+class ReadbackAnswer(BaseModel):
+    question_id: str
+    answer: str
+    price_inr: int | None = None
+    available: bool | None = None
+    source: str = ""
+
+
+class ReadbackDisagreement(BaseModel):
+    question_id: str
+    question: str
+    raw_answer: str
+    published_answer: str
+    reason: str
+
+
+class ReadbackReport(BaseModel):
+    questions: list[ReadbackQuestion] = Field(default_factory=list)
+    raw_answers: list[ReadbackAnswer] = Field(default_factory=list)
+    published_answers: list[ReadbackAnswer] = Field(default_factory=list)
+    disagreements: list[ReadbackDisagreement] = Field(default_factory=list)
+    checked_count: int = 0
+    checked_total: int = 0
+    passed: bool = False
+    mode: str = "gemini"
 
 
 class CheckResult(BaseModel):

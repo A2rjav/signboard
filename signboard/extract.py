@@ -5,9 +5,59 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from pydantic import BaseModel, Field
+
 from signboard import llm
 from signboard.config import PROJECT_ROOT
 from signboard.models import Hours, Service, ShopSpec, Variant, slugify
+
+
+class VoiceNoteRules(BaseModel):
+    """Structured output extracted from a Hinglish/English owner voice note."""
+
+    transcript: str = ""
+    rules_text: str = ""
+    open_questions: list[str] = Field(default_factory=list)
+
+
+VOICE_RULES_PROMPT = """You are listening to a WhatsApp voice note from an Indian small-shop owner (may be Hinglish, Hindi, or English).
+In ONE pass, return structured JSON with:
+1. `transcript`: faithful transcript of what the owner said (keep prices/times/days exact).
+2. `rules_text`: concise plain-English booking rules extracted from the note (e.g. "Tuesday closed, after 7pm ₹50 extra, 2 chairs, bridal by appointment only").
+3. `open_questions`: short clarifying questions for anything ambiguous, contradictory, or missing (e.g. whether evening surcharge applies to combos or all services). Return [] if everything is crystal clear.
+"""
+
+
+def guess_audio_mime(audio_bytes: bytes, content_type: str | None = None) -> str:
+    """Infer MIME type for WhatsApp voice notes (ogg/opus, mp3, m4a, wav)."""
+    if content_type and content_type.split(";", 1)[0].strip().lower().startswith("audio/"):
+        return content_type.split(";", 1)[0].strip().lower()
+    if audio_bytes.startswith(b"OggS"):
+        return "audio/ogg"
+    if audio_bytes.startswith(b"ID3") or audio_bytes[:2] in (b"\xff\xfb", b"\xff\xf3"):
+        return "audio/mpeg"
+    if audio_bytes.startswith(b"RIFF") and audio_bytes[8:12] == b"WAVE":
+        return "audio/wav"
+    if len(audio_bytes) >= 12 and audio_bytes[4:8] == b"ftyp":
+        return "audio/mp4"
+    return "audio/ogg"
+
+
+def extract_voice_rules(
+    audio_bytes: bytes,
+    mime_type: str | None = None,
+    fast: bool = False,
+) -> VoiceNoteRules:
+    """Turn a Hinglish owner voice note into transcript, rules_text, and open_questions in one AI call."""
+    mime = guess_audio_mime(audio_bytes, mime_type)
+    result = llm.json_call_media(
+        prompt=VOICE_RULES_PROMPT,
+        schema=VoiceNoteRules,
+        media_bytes=audio_bytes,
+        mime_type=mime,
+        fast=fast,
+    )
+    return VoiceNoteRules.model_validate(result)
 
 EXTRACT_PROMPT = """You are reading a photo of a salon or small-shop rate card / price list.
 Extract every service, its variants (e.g. Gents / Ladies or Short / Long hair) if listed, prices in INR as integers, reasonable duration_min (default 30 if not shown, 45-60 for treatments/facials, 15-20 for beard/threading), opening hours in 24h HH:MM format, and closed_days as weekday integers (0=Monday, 1=Tuesday, ..., 6=Sunday).

@@ -48,11 +48,30 @@ class Settings:
     runtime_url: str
     runtime_token: str
     public_base_url: str
+    booking_hold_ttl_seconds: int = 900
+    whatsapp_customer_allowlist: tuple[str, ...] = ()
 
     def shop_dir(self, slug: str) -> Path:
         path = self.shops_dir / slug
         path.mkdir(parents=True, exist_ok=True)
         return path
+
+
+def parse_phone_allowlist(raw: str | None) -> tuple[str, ...]:
+    """Normalize comma-separated phone numbers (with or without 'whatsapp:' prefix)."""
+    if not raw:
+        return ()
+    out: list[str] = []
+    for part in raw.split(","):
+        cleaned = part.strip()
+        if not cleaned:
+            continue
+        if cleaned.lower().startswith("whatsapp:"):
+            cleaned = cleaned.split(":", 1)[1].strip()
+        digits = "".join(ch for ch in cleaned if ch.isdigit() or ch == "+")
+        if digits and digits not in out:
+            out.append(digits)
+    return tuple(out)
 
 
 def get_settings() -> Settings:
@@ -78,6 +97,14 @@ def get_settings() -> Settings:
         "RUNTIME_URL", f"http://{runtime_host}:{runtime_port}"
     ).rstrip("/")
 
+    hold_ttl_raw = os.environ.get("BOOKING_HOLD_TTL_SECONDS", "900").strip()
+    try:
+        hold_ttl = max(5, int(hold_ttl_raw))
+    except ValueError:
+        hold_ttl = 900
+
+    allowlist = parse_phone_allowlist(os.environ.get("WHATSAPP_CUSTOMER_ALLOWLIST", ""))
+
     return Settings(
         project_root=PROJECT_ROOT,
         data_dir=data_dir,
@@ -95,4 +122,6 @@ def get_settings() -> Settings:
         runtime_url=runtime_url,
         runtime_token=os.environ.get("RUNTIME_TOKEN", "signboard-dev-token"),
         public_base_url=os.environ.get("PUBLIC_BASE_URL", runtime_url).rstrip("/"),
+        booking_hold_ttl_seconds=hold_ttl,
+        whatsapp_customer_allowlist=allowlist,
     )

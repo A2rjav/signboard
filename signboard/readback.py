@@ -1,0 +1,567 @@
+"""Independent read-back verification before a shop goes live.
+
+Unlike self-grading checks, Signboard 2.0 splits verification across two separate readers:
+1. Raw reader AI: sees ONLY the raw rate-card photo + raw voice transcript (never ShopSpec or rules.py).
+2. Published reader AI: sees ONLY what Signboard publishes (llms.txt, JSON-LD, MCP quotes/availability).
+
+Disagreements or gaps become numbered WhatsApp questions for the owner, whose reply settles them.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+from pydantic import BaseModel, Field
+
+from signboard import llm
+from signboard.models import (
+    ReadbackAnswer,
+    ReadbackDisagreement,
+    ReadbackQuestion,
+    ReadbackReport,
+    ShopSpec,
+)
+from signboard.runtime import rules_worker
+from signboard.runtime.pages import build_json_ld, render_llms_txt
+
+IST = timezone(timedelta(hours=5, minutes=30))
+_WEEKDAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
+
+
+class _QuestionBatch(BaseModel):
+    questions: list[ReadbackQuestion] = Field(default_factory=list)
+
+
+class _AnswerBatch(BaseModel):
+    answers: list[ReadbackAnswer] = Field(default_factory=list)
+
+
+def _next_weekday_dt(weekday: int, hour: int, minute: int = 0) -> datetime:
+    now = datetime.now(IST)
+    ahead = (weekday - now.weekday()) % 7
+    if ahead == 0:
+        ahead = 7
+    day = (now + timedelta(days=ahead)).date()
+    return datetime(day.year, day.month, day.day, hour, minute, tzinfo=IST)
+
+
+def _parse_hhmm(value: str, fallback: tuple[int, int]) -> tuple[int, int]:
+    m = re.match(r"^(\d{1,2}):(\d{2})$", (value or "").strip())
+    if not m:
+        return fallback
+    return int(m.group(1)), int(m.group(2))
+
+
+def _default_tricky_questions(
+    spec: ShopSpec,
+    owner_rules_text: str = "",
+    open_questions: list[str] | None = None,
+    count: int = 10,
+) -> list[ReadbackQuestion]:
+    """Deterministic tricky customer questions (used directly or as fallback when LLM unavailable)."""
+    questions: list[ReadbackQuestion] = []
+    open_h, open_m = _parse_hhmm(spec.hours.open, (10, 0))
+    close_h, close_m = _parse_hhmm(spec.hours.close, (20, 0))
+
+    # Pick an open weekday and a Saturday (if open)
+    sat_dt = _next_weekday_dt(5, 18, 0)
+    open_day = sat_dt if 5 not in spec.hours.closed_days else _next_weekday_dt(0, 18, 0)
+    if open_day.weekday() in spec.hours.closed_days:
+        for wd in range(7):
+            if wd not in spec.hours.closed_days:
+                open_day = _next_weekday_dt(wd, min(open_h + 2, 18), 0)
+                break
+
+    def _add(q: str, *, service_id: str | None = None, variant: str | None = None, when_iso: str | None = None, category: str = "pricing") -> None:
+        if len(questions) >= count:
+            return
+        qid = f"q{len(questions) + 1}"
+        questions.append(
+            ReadbackQuestion(
+                id=qid,
+                question=q,
+                service_id=service_id,
+                variant=variant,
+                when_iso=when_iso,
+                category=category,
+            )
+        )
+
+    # 1. Primary service on Saturday 6 pm
+    if spec.services:
+        s0 = spec.services[0]
+        v0 = s0.variants[0].name if s0.variants else None
+        lbl = f"{s0.name} ({v0})" if v0 else s0.name
+        _add(
+            f"What is the price of {lbl} on {_WEEKDAY_NAMES[open_day.weekday()]} at 6:00 PM?",
+            service_id=s0.id,
+            variant=v0,
+            when_iso=open_day.replace(hour=18, minute=0).isoformat(),
+            category="pricing",
+        )
+
+    # 2. Evening surcharge boundary (after 7 pm if shop stays open past 19:00)
+    if spec.services and close_h >= 20:
+        s0 = spec.services[0]
+        v0 = s0.variants[0].name if s0.variants else None
+        lbl = f"{s0.name} ({v0})" if v0 else s0.name
+        late_dt = open_day.replace(hour=19, minute=0)
+        _add(
+            f"How much is {lbl} at 7:00 PM on {_WEEKDAY_NAMES[open_day.weekday()]}?",
+            service_id=s0.id,
+            variant=v0,
+            when_iso=late_dt.isoformat(),
+            category="evening_rule",
+        )
+
+    # 3. Combo vs single service check
+    combo = next((s for s in spec.services if "combo" in s.name.lower() or "+" in s.name), None)
+    if combo is not None:
+        v_c = combo.variants[0].name if combo.variants else None
+        _add(
+            f"What is the price of {combo.name} compared to booking single services separately?",
+            service_id=combo.id,
+            variant=v_c,
+            when_iso=open_day.replace(hour=12, minute=0).isoformat(),
+            category="combo",
+        )
+
+    # 4. Second variant or second service
+    if spec.services and len(spec.services[0].variants) > 1:
+        s0 = spec.services[0]
+        v1 = s0.variants[1].name
+        _add(
+            f"What is the exact price for {s0.name} ({v1}) during normal daytime hours?",
+            service_id=s0.id,
+            variant=v1,
+            when_iso=open_day.replace(hour=12, minute=0).isoformat(),
+            category="pricing",
+        )
+
+    # 5. Closed day check
+    if spec.hours.closed_days:
+        cd = spec.hours.closed_days[0]
+        closed_dt = _next_weekday_dt(cd, min(open_h + 2, 16), 0)
+        _add(
+            f"Is the shop open on {_WEEKDAY_NAMES[cd]} at 12:00 PM?",
+            when_iso=closed_dt.isoformat(),
+            category="hours",
+        )
+
+    # 6. Last slot of the day (fits before close)
+    dur0 = spec.services[0].duration_min if spec.services else 30
+    close_dt = open_day.replace(hour=close_h, minute=close_m, second=0, microsecond=0)
+    last_slot_dt = close_dt - timedelta(minutes=dur0)
+    _add(
+        f"What is the last slot available for {spec.services[0].name if spec.services else 'a service'} before closing at {spec.hours.close}?",
+        service_id=spec.services[0].id if spec.services else None,
+        when_iso=last_slot_dt.isoformat(),
+        category="last_slot",
+    )
+
+    # 7. After-closing refusal check
+    after_close_dt = close_dt + timedelta(minutes=30)
+    _add(
+        f"Can I book at {after_close_dt.strftime('%H:%M')} (after closing)?",
+        when_iso=after_close_dt.isoformat(),
+        category="hours",
+    )
+
+    # 8. Open questions from voice note / rules
+    for oq in open_questions or []:
+        if oq.strip():
+            _add(oq.strip(), category="voice_open_question")
+
+    # 9. Additional services from the card until we hit `count`
+    for svc in spec.services[1:]:
+        if len(questions) >= count:
+            break
+        vname = svc.variants[0].name if svc.variants else None
+        lbl = f"{svc.name} ({vname})" if vname else svc.name
+        _add(
+            f"What is the listed price for {lbl} on {_WEEKDAY_NAMES[open_day.weekday()]} afternoon?",
+            service_id=svc.id,
+            variant=vname,
+            when_iso=open_day.replace(hour=15, minute=0).isoformat(),
+            category="pricing",
+        )
+
+    # 10. Capacity / chair count
+    _add(
+        "How many customers can be served at the same time (chairs/slots)?",
+        when_iso=open_day.replace(hour=15, minute=0).isoformat(),
+        category="capacity",
+    )
+    return questions[:count]
+
+
+def generate_readback_questions(
+    spec: ShopSpec,
+    owner_rules_text: str = "",
+    voice_transcript: str = "",
+    open_questions: list[str] | None = None,
+    *,
+    count: int = 10,
+    use_llm: bool = True,
+) -> list[ReadbackQuestion]:
+    """Generate 8-10 tricky customer questions testing prices, evening rules, combos, and last slots."""
+    base_questions = _default_tricky_questions(
+        spec,
+        owner_rules_text=owner_rules_text,
+        open_questions=open_questions,
+        count=count,
+    )
+    if not use_llm:
+        return base_questions
+
+    prompt = f"""You are writing {count} tricky customer test questions to verify a local shop's published prices and rules BEFORE going live.
+Shop: {spec.name} ({spec.area}, {spec.city})
+Services (names only, no hints): {[s.name for s in spec.services]}
+Owner rules / transcript notes: {owner_rules_text or 'None'} | {voice_transcript or 'None'}
+Open questions from voice note: {open_questions or []}
+
+Cover tricky cases: Saturday 6 pm price, evening surcharge boundary, combo vs single service, closed day, last slot of the day, after-closing refusal, variants (e.g. Gents/Ladies, Short/Long), and any open questions from the voice note.
+Return exactly {count} concise questions with ids q1..q{count}. Include service_id, variant, and when_iso (IST +05:30) where relevant."""
+    try:
+        batch = llm.json_call(prompt=prompt, schema=_QuestionBatch, fast=True)
+        qs = list(batch.questions)[:count]
+        if len(qs) >= 8:
+            return qs
+    except Exception:
+        pass
+    return base_questions
+
+
+def answer_from_raw(
+    questions: list[ReadbackQuestion],
+    *,
+    image_bytes: bytes | None = None,
+    voice_transcript: str = "",
+    owner_rules_text: str = "",
+) -> list[ReadbackAnswer]:
+    """Independent AI #1: answers questions strictly from the raw photo + raw voice transcript."""
+    q_payload = json.dumps([q.model_dump() for q in questions], indent=2, ensure_ascii=False)
+    prompt = f"""You are an INDEPENDENT auditor checking a shop's raw price-list photo and owner's raw voice transcript.
+You have NOT seen Signboard's database, rules code, or booking page.
+Answer each question below strictly from the attached photo (if provided) and the raw owner notes/transcript below.
+If the photo or transcript does not clearly specify an answer, set price_inr=null and available=null and explain the gap in `answer`.
+
+RAW VOICE TRANSCRIPT:
+{voice_transcript or '(none provided)'}
+
+RAW OWNER RULES TEXT:
+{owner_rules_text or '(none provided)'}
+
+QUESTIONS:
+{q_payload}
+"""
+    batch = llm.json_call(prompt=prompt, schema=_AnswerBatch, image=image_bytes, fast=False)
+    by_id = {a.question_id: a.model_copy(update={"source": "raw"}) for a in batch.answers}
+    return [
+        by_id.get(
+            q.id,
+            ReadbackAnswer(
+                question_id=q.id,
+                answer="Not clearly stated on the raw photo or voice note.",
+                price_inr=None,
+                available=None,
+                source="raw",
+            ),
+        )
+        for q in questions
+    ]
+
+
+def _extract_int_inr(text: str) -> int | None:
+    m = re.search(r"(?:₹|rs\.?|inr)\s*(\d+)", text or "", flags=re.IGNORECASE)
+    if m:
+        return int(m.group(1))
+    m2 = re.search(r"\b(\d{2,5})\b", text or "")
+    return int(m2.group(1)) if m2 else None
+
+
+def answer_from_published(
+    questions: list[ReadbackQuestion],
+    spec: ShopSpec,
+    rules_path: str | Path | None = None,
+    *,
+    base_url: str = "http://127.0.0.1:8801",
+    use_llm: bool = True,
+) -> list[ReadbackAnswer]:
+    """Independent AI #2: answers strictly from Signboard's published outputs (llms.txt, JSON-LD, rules quotes)."""
+    llms_txt = render_llms_txt(spec, base_url)
+    json_ld = json.dumps(build_json_ld(spec, base_url), indent=2, ensure_ascii=False)
+
+    # Run deterministic published quotes/availability via rules_worker when rules_path exists
+    tool_observations: dict[str, dict[str, Any]] = {}
+    if rules_path is not None and Path(rules_path).is_file():
+        for q in questions:
+            obs: dict[str, Any] = {}
+            if q.when_iso:
+                dur = 30
+                if q.service_id:
+                    svc = next((s for s in spec.services if s.id == q.service_id), None)
+                    if svc:
+                        dur = svc.duration_min
+                try:
+                    obs["is_open"] = rules_worker.is_open(rules_path, q.when_iso, dur)
+                except Exception as exc:
+                    obs["is_open"] = {"ok": False, "reason": str(exc)}
+                if q.category == "capacity":
+                    try:
+                        obs["capacity"] = rules_worker.capacity(rules_path, q.when_iso)
+                    except Exception:
+                        pass
+            if q.service_id and q.when_iso:
+                try:
+                    obs["quote"] = rules_worker.quote(rules_path, q.service_id, q.variant, q.when_iso, [])
+                except Exception as exc:
+                    obs["quote"] = {"ok": False, "reason": str(exc)}
+            if obs:
+                tool_observations[q.id] = obs
+
+    if not use_llm:
+        out: list[ReadbackAnswer] = []
+        for q in questions:
+            obs = tool_observations.get(q.id) or {}
+            quote = obs.get("quote")
+            open_res = obs.get("is_open")
+            if isinstance(quote, dict):
+                if quote.get("ok") and quote.get("price_inr") is not None:
+                    price = int(quote["price_inr"])
+                    out.append(
+                        ReadbackAnswer(
+                            question_id=q.id,
+                            answer=f"₹{price} ({'; '.join(quote.get('breakdown') or [])})",
+                            price_inr=price,
+                            available=True,
+                            source="published",
+                        )
+                    )
+                    continue
+                out.append(
+                    ReadbackAnswer(
+                        question_id=q.id,
+                        answer=str(quote.get("reason") or "Unavailable"),
+                        price_inr=None,
+                        available=False,
+                        source="published",
+                    )
+                )
+                continue
+            if isinstance(open_res, dict) and q.category in ("hours", "last_slot"):
+                ok = bool(open_res.get("ok"))
+                out.append(
+                    ReadbackAnswer(
+                        question_id=q.id,
+                        answer="Open" if ok else str(open_res.get("reason") or "Closed"),
+                        price_inr=None,
+                        available=ok,
+                        source="published",
+                    )
+                )
+                continue
+            if "capacity" in obs:
+                out.append(
+                    ReadbackAnswer(
+                        question_id=q.id,
+                        answer=f"{obs['capacity']} chairs",
+                        price_inr=None,
+                        available=True,
+                        source="published",
+                    )
+                )
+                continue
+            out.append(
+                ReadbackAnswer(
+                    question_id=q.id,
+                    answer="See published catalog.",
+                    price_inr=None,
+                    available=None,
+                    source="published",
+                )
+            )
+        return out
+
+    q_payload = json.dumps([q.model_dump() for q in questions], indent=2, ensure_ascii=False)
+    obs_payload = json.dumps(tool_observations, indent=2, ensure_ascii=False)
+    prompt = f"""You are an INDEPENDENT customer-side AI that sees ONLY what Signboard publishes for this shop.
+Answer every question strictly using the published llms.txt, JSON-LD, and live MCP quote/availability outputs below.
+Do NOT guess missing prices or rules.
+
+PUBLISHED llms.txt:
+{llms_txt}
+
+PUBLISHED JSON-LD:
+{json_ld}
+
+LIVE MCP / RULES OUTPUTS:
+{obs_payload}
+
+QUESTIONS:
+{q_payload}
+"""
+    batch = llm.json_call(prompt=prompt, schema=_AnswerBatch, image=None, fast=False)
+    by_id = {a.question_id: a.model_copy(update={"source": "published"}) for a in batch.answers}
+    return [
+        by_id.get(
+            q.id,
+            ReadbackAnswer(
+                question_id=q.id,
+                answer="Not found in published data.",
+                price_inr=None,
+                available=None,
+                source="published",
+            ),
+        )
+        for q in questions
+    ]
+
+
+def compare_readback_answers(
+    questions: list[ReadbackQuestion],
+    raw_answers: list[ReadbackAnswer],
+    published_answers: list[ReadbackAnswer],
+) -> ReadbackReport:
+    """Compare raw AI answers against published AI answers; any disagreement or gap flags the owner."""
+    raw_map = {a.question_id: a for a in raw_answers}
+    pub_map = {a.question_id: a for a in published_answers}
+    disagreements: list[ReadbackDisagreement] = []
+    checked_count = 0
+
+    for q in questions:
+        raw = raw_map.get(q.id)
+        pub = pub_map.get(q.id)
+        if raw is None or pub is None:
+            disagreements.append(
+                ReadbackDisagreement(
+                    question_id=q.id,
+                    question=q.question,
+                    raw_answer=raw.answer if raw else "(missing)",
+                    published_answer=pub.answer if pub else "(missing)",
+                    reason="Missing answer from one reader.",
+                )
+            )
+            continue
+
+        raw_price = raw.price_inr if raw.price_inr is not None else _extract_int_inr(raw.answer)
+        pub_price = pub.price_inr if pub.price_inr is not None else _extract_int_inr(pub.answer)
+
+        # Open question / explicit gap from raw reader
+        if q.category == "voice_open_question" and (raw.price_inr is None and raw.available is None):
+            disagreements.append(
+                ReadbackDisagreement(
+                    question_id=q.id,
+                    question=q.question,
+                    raw_answer=raw.answer,
+                    published_answer=pub.answer,
+                    reason="Open question from owner voice note needs confirmation.",
+                )
+            )
+            continue
+
+        # Availability mismatch (e.g. open vs closed)
+        if raw.available is not None and pub.available is not None and raw.available != pub.available:
+            disagreements.append(
+                ReadbackDisagreement(
+                    question_id=q.id,
+                    question=q.question,
+                    raw_answer=raw.answer,
+                    published_answer=pub.answer,
+                    reason=f"Availability mismatch: raw={raw.available} vs published={pub.available}",
+                )
+            )
+            continue
+
+        # Price mismatch (catches e.g. ₹300 misread as ₹800 or missed evening surcharge)
+        if q.category in ("pricing", "evening_rule", "combo") or (raw_price is not None or pub_price is not None):
+            if raw_price is not None and pub_price is not None:
+                if raw_price != pub_price:
+                    disagreements.append(
+                        ReadbackDisagreement(
+                            question_id=q.id,
+                            question=q.question,
+                            raw_answer=raw.answer,
+                            published_answer=pub.answer,
+                            reason=f"Price mismatch: raw photo/voice says ₹{raw_price}, published says ₹{pub_price}.",
+                        )
+                    )
+                    continue
+            elif (raw_price is None) != (pub_price is None) and q.category in ("pricing", "evening_rule", "combo"):
+                disagreements.append(
+                    ReadbackDisagreement(
+                        question_id=q.id,
+                        question=q.question,
+                        raw_answer=raw.answer,
+                        published_answer=pub.answer,
+                        reason="One reader found a price while the other found a gap.",
+                    )
+                )
+                continue
+
+        checked_count += 1
+
+    total = len(questions)
+    return ReadbackReport(
+        questions=questions,
+        raw_answers=raw_answers,
+        published_answers=published_answers,
+        disagreements=disagreements,
+        checked_count=checked_count,
+        checked_total=total,
+        passed=(len(disagreements) == 0 and total > 0),
+    )
+
+
+def format_disagreements_message(report: ReadbackReport) -> str:
+    """Format read-back disagreements into numbered WhatsApp questions for the owner."""
+    if not report.disagreements:
+        return f"Read-back check passed ({report.checked_count}/{report.checked_total} checked)."
+    lines = [
+        f"Before going live, our double-check found {len(report.disagreements)} item(s) to confirm "
+        f"({report.checked_count}/{report.checked_total} matched):"
+    ]
+    for idx, d in enumerate(report.disagreements, start=1):
+        lines.append(
+            f"{idx}) {d.question}\n"
+            f"   Photo/voice: {d.raw_answer}\n"
+            f"   Published: {d.published_answer}"
+        )
+    lines.append("Reply with the right answer(s) to settle this and go live (e.g. '1=300' or plain text).")
+    return "\n".join(lines)
+
+
+def run_readback_test(
+    spec: ShopSpec,
+    *,
+    rules_path: str | Path | None = None,
+    image_bytes: bytes | None = None,
+    voice_transcript: str = "",
+    owner_rules_text: str = "",
+    open_questions: list[str] | None = None,
+    count: int = 10,
+) -> ReadbackReport:
+    """Run the full independent read-back check (two separate AI readers compared)."""
+    questions = generate_readback_questions(
+        spec,
+        owner_rules_text=owner_rules_text or spec.owner_rules_text,
+        voice_transcript=voice_transcript or spec.voice_transcript,
+        open_questions=open_questions,
+        count=count,
+    )
+    raw_answers = answer_from_raw(
+        questions,
+        image_bytes=image_bytes,
+        voice_transcript=voice_transcript or spec.voice_transcript,
+        owner_rules_text=owner_rules_text or spec.owner_rules_text,
+    )
+    published_answers = answer_from_published(
+        questions,
+        spec,
+        rules_path=rules_path,
+    )
+    return compare_readback_answers(questions, raw_answers, published_answers)
