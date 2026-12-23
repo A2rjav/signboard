@@ -694,7 +694,7 @@ pre {{ font-size: 15.5px; line-height: 1.38; color: #EDE0D4; white-space: pre-wr
 <script>
 window.__setVideoTime = function(t) {{
   document.getElementById('pane1').style.opacity = Math.min(1, t / 0.4);
-  document.getElementById('pane2').style.opacity = Math.min(1, Math.max(0.15, (t - 7.5) / 0.5));
+  document.getElementById('pane2').style.opacity = Math.min(1, Math.max(0.15, (t - {dur * 0.58:.2f}) / 0.5));
 }};
 </script>
 </body></html>"""
@@ -734,7 +734,7 @@ def render_s4(target_dur: float, corner_png: Path, msgs: dict[str, str]) -> dict
     ev = _evt_map(m["events"])
 
     # Allocate time: Part A (real MCP JSON-RPC terminal card) + Part B (live Hub WhatsApp simulator: A1 yes + A2 45s expiry)
-    term_dur = round(target_dur * 0.41, 2)
+    term_dur = round(target_dur * 0.55, 2)
     hub_dur = round(target_dur - term_dur, 2)
 
     term_mp4 = TMP_DIR / "s4_partA_terminal.mp4"

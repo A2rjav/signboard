@@ -94,11 +94,11 @@ def build_subtitles(
             if len(chunks) == 1:
                 cues.append({"start": st, "end": en, "text": chunks[0]})
             else:
-                total_chars = sum(max(1, len(ch.replace("\n", " "))) for ch in chunks)
+                total_words = sum(max(1, len(ch.split())) for ch in chunks)
                 cur_t = st
                 dur = en - st
                 for ci, ch in enumerate(chunks):
-                    frac = max(1, len(ch.replace("\n", " "))) / total_chars
+                    frac = max(1, len(ch.split())) / total_words
                     next_t = en if ci == len(chunks) - 1 else cur_t + dur * frac
                     cues.append({"start": cur_t, "end": next_t, "text": ch})
                     cur_t = next_t
