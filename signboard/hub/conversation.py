@@ -15,7 +15,7 @@ from urllib.parse import urlparse
 
 import httpx
 
-from signboard import extract, readback, state
+from signboard import demo_shops, extract, readback, state
 from signboard.config import PROJECT_ROOT, get_settings
 from signboard.hub import pipeline, whatsapp
 from signboard.hub.whatsapp import HubEventBus
@@ -272,6 +272,21 @@ class ConversationEngine:
         with self._lock:
             self._shop_owners[shop_slug] = owner_id
 
+    def _allocate_slug_for_owner(self, base_slug: str, owner_id: str) -> str:
+        """Return base_slug if unowned or owned by owner_id, else append a numeric suffix (-2, -3, ...)."""
+        from signboard.models import slugify
+
+        clean_base = slugify(base_slug)
+        with self._lock:
+            candidate = clean_base
+            suffix = 2
+            while True:
+                existing = self.find_owner_for_shop(candidate)
+                if existing is None or _normalize_owner_id(existing) == _normalize_owner_id(owner_id):
+                    return candidate
+                candidate = f"{clean_base}-{suffix}"
+                suffix += 1
+
     def find_owner_for_shop(self, shop_slug: str) -> str | None:
         with self._lock:
             if shop_slug in self._shop_owners:
@@ -290,7 +305,7 @@ class ConversationEngine:
                 return None
             if booking_id:
                 self._notified_booking_ids.add(booking_id)
-        owner_id = self.find_owner_for_shop(booking.get("shop_slug", "")) or "demo-owner"
+        owner_id = self.find_owner_for_shop(booking.get("shop_slug", "")) or demo_shops.get_demo_owner_id()
         whatsapp.send(owner_id, format_booking_alert(booking), bus=self.bus)
         return owner_id
 
@@ -303,7 +318,7 @@ class ConversationEngine:
                 return None
             if booking_id:
                 self._notified_expired_ids.add(booking_id)
-        owner_id = self.find_owner_for_shop(booking.get("shop_slug", "")) or "demo-owner"
+        owner_id = self.find_owner_for_shop(booking.get("shop_slug", "")) or demo_shops.get_demo_owner_id()
         whatsapp.send(owner_id, format_expired_alert(booking), bus=self.bus)
         whatsapp.send_customer_update(booking, "expired", bus=self.bus)
         return owner_id
@@ -361,6 +376,9 @@ class ConversationEngine:
                 data = resp.json()
                 for booking in data.get("bookings", []):
                     if isinstance(booking, dict) and booking.get("status") == "pending":
+                        slug = str(booking.get("shop_slug") or "")
+                        if slug and self.find_owner_for_shop(slug) is None:
+                            self.register_shop_owner(slug, demo_shops.get_demo_owner_id())
                         if self.notify_booking_requested(booking) is not None:
                             notified += 1
             except Exception as exc:
@@ -826,8 +844,8 @@ class ConversationEngine:
             }
             if is_demo and not spec.is_demo:
                 updates["is_demo"] = True
-            if slug_override and slug_override.strip():
-                updates["slug"] = slug_override.strip()
+            requested_slug = slug_override.strip() if (slug_override and slug_override.strip()) else spec.slug
+            updates["slug"] = self._allocate_slug_for_owner(requested_slug, owner_id)
             spec = spec.model_copy(update=updates)
             sess.spec = spec
             sess.image_bytes = image_bytes
@@ -893,9 +911,8 @@ class ConversationEngine:
                     for b in reversed(self.bus.snapshot()["bookings"])
                     if b.get("status") == "pending"
                     and (
-                        self.find_owner_for_shop(str(b.get("shop_slug") or "")) is None
-                        or _normalize_owner_id(self.find_owner_for_shop(str(b.get("shop_slug") or "")))
-                        == _normalize_owner_id(owner_id)
+                        (shop_owner := self.find_owner_for_shop(str(b.get("shop_slug") or ""))) is not None
+                        and _normalize_owner_id(shop_owner) == _normalize_owner_id(owner_id)
                     )
                 ]
                 if pending:
@@ -1154,7 +1171,17 @@ class ConversationEngine:
                 pending = [
                     b
                     for b in reversed(self.bus.snapshot()["bookings"])
-                    if b.get("shop_slug") == sess.spec.slug and b.get("status") == "pending"
+                    if b.get("status") == "pending"
+                    and (
+                        (
+                            (shop_owner := self.find_owner_for_shop(str(b.get("shop_slug") or ""))) is not None
+                            and _normalize_owner_id(shop_owner) == _normalize_owner_id(owner_id)
+                        )
+                        or (
+                            b.get("shop_slug") == sess.spec.slug
+                            and self.find_owner_for_shop(sess.spec.slug) is None
+                        )
+                    )
                 ]
                 if not pending:
                     replies.append(self._reply(owner_id, "No pending bookings right now."))
@@ -1243,8 +1270,14 @@ class ConversationEngine:
                     "owner_rules_text": "Tuesday closed, after 7pm ₹50 extra, 2 chairs",
                 }
             )
-        if not spec.is_demo:
-            spec = spec.model_copy(update={"is_demo": True})
+        demo_owner = demo_shops.get_demo_owner_id()
+        spec = spec.model_copy(
+            update={
+                "is_demo": True,
+                "owner_whatsapp": demo_owner,
+                "verification_label": "Demo owner (team member)",
+            }
+        )
 
         rules_path = demo_dir / "seeded_rules.py"
         if rules_path.is_file():
@@ -1273,10 +1306,13 @@ class ConversationEngine:
         live_url = f"{rt_url}/s/{spec.slug}"
         mcp_url = f"{rt_url}/s/{spec.slug}/mcp"
 
+        demo_owner = spec.owner_whatsapp or demo_shops.get_demo_owner_id()
         with self._lock:
             if clear_existing:
                 self.sessions.clear()
+                self._shop_owners.clear()
                 self._notified_booking_ids.clear()
+                self._notified_expired_ids.clear()
                 with self.bus._lock:
                     self.bus.mirror_log.clear()
                     self.bus.bookings.clear()
@@ -1285,7 +1321,10 @@ class ConversationEngine:
                     self.bus.pipeline["live_url"] = None
                     self.bus.pipeline["stage"] = "idle"
 
-            sess = self.get_session("demo-owner")
+            for demo_spec, _ in demo_shops.get_demo_shop_bundles():
+                self._shop_owners[demo_spec.slug] = demo_spec.owner_whatsapp or demo_owner
+
+            sess = self.get_session(demo_owner)
             sess.state = "live"
             sess.spec = spec
             sess.owner_rules_text = spec.owner_rules_text
@@ -1355,7 +1394,7 @@ class ConversationEngine:
         if not self.bus.snapshot()["mirror_log"]:
             self.bus.append_mirror(
                 "out",
-                "demo-owner",
+                demo_owner,
                 (
                     f"Demo shop {spec.name} is live ✅\n"
                     f"Booking link: {live_url}\n"
@@ -1380,19 +1419,21 @@ class ConversationEngine:
                 "X-BoxLite-Skip-Preview-Warning": "true",
             }
             try:
-                httpx.put(
-                    f"{rt_url}/internal/shops/{spec.slug}",
-                    json={"spec": spec.model_dump(), "rules_source": rules_source},
-                    headers=headers,
-                    timeout=10.0,
-                    follow_redirects=True,
-                ).raise_for_status()
-                httpx.post(
-                    f"{rt_url}/internal/shops/{spec.slug}/reset-bookings",
-                    headers=headers,
-                    timeout=10.0,
-                    follow_redirects=True,
-                ).raise_for_status()
+                bundles = demo_shops.get_demo_shop_bundles()
+                for d_spec, d_rules in bundles:
+                    httpx.put(
+                        f"{rt_url}/internal/shops/{d_spec.slug}",
+                        json={"spec": d_spec.model_dump(), "rules_source": d_rules},
+                        headers=headers,
+                        timeout=10.0,
+                        follow_redirects=True,
+                    ).raise_for_status()
+                    httpx.post(
+                        f"{rt_url}/internal/shops/{d_spec.slug}/reset-bookings",
+                        headers=headers,
+                        timeout=10.0,
+                        follow_redirects=True,
+                    ).raise_for_status()
                 runtime_synced = True
             except Exception as exc:
                 logger.warning("Runtime reset during demo reset failed (%s): %s", rt_url, exc)

@@ -262,3 +262,157 @@ def test_readback_incremental_recheck_only_touched_questions(
     assert gen_calls["n"] == 1
     assert raw_calls == [["q1", "q2", "q3"], ["q1"]]
     assert pub_calls == [["q1", "q2", "q3"], ["q1"]]
+
+
+def test_seeded_demo_shops_owner_and_strict_checks(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from signboard import demo_shops, reset_demo
+    from signboard.hub import conversation as conv_mod
+
+    monkeypatch.setenv("SIGNBOARD_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SIGNBOARD_SHOPS_DIR", str(tmp_path / "shops"))
+    monkeypatch.setenv("RUNTIME_TOKEN", "u3-own-tok")
+    monkeypatch.delenv("OWNER_WHATSAPP_TO", raising=False)
+
+    # Without OWNER_WHATSAPP_TO -> all 5 demo shops owned by "demo-owner"
+    bundles_default = demo_shops.get_demo_shop_bundles()
+    assert len(bundles_default) == 5
+    for spec, _ in bundles_default:
+        assert spec.owner_whatsapp == "demo-owner"
+        assert spec.verification_label == "Demo owner (team member)"
+
+    # With OWNER_WHATSAPP_TO -> all 5 demo shops owned by OWNER_WHATSAPP_TO
+    monkeypatch.setenv("OWNER_WHATSAPP_TO", "whatsapp:+919988776655")
+    bundles_env = demo_shops.get_demo_shop_bundles()
+    for spec, _ in bundles_env:
+        assert spec.owner_whatsapp == "whatsapp:+919988776655"
+        assert spec.verification_label == "Demo owner (team member)"
+
+    reset_demo.reset_local_demo(db_path=tmp_path / "rt.db", shops_dir=tmp_path / "rt_shops")
+    rt_app = create_runtime_app(db_path=tmp_path / "rt.db", shops_dir=tmp_path / "rt_shops")
+    rt_client = TestClient(rt_app)
+    monkeypatch.setattr(
+        conv_mod.httpx,
+        "post",
+        lambda url, **kw: rt_client.post(url.replace("http://127.0.0.1:8801", ""), **kw),
+    )
+
+    monkeypatch.setenv("SIGNBOARD_SEED_DEMO", "1")
+    hub_app = create_hub_app(runtime_url="http://127.0.0.1:8801", runtime_token="u3-own-tok")
+    hub_client = TestClient(hub_app)
+
+    # Book on seeded salon kora-cuts-indiranagar (not shree-unisex-salon)
+    from datetime import datetime, timedelta
+    from signboard.runtime.store import IST
+
+    now = datetime.now(IST)
+    ahead = (5 - now.weekday()) % 7 or 7
+    sat = (now + timedelta(days=ahead)).date()
+    sat_6pm = datetime(sat.year, sat.month, sat.day, 18, 0, tzinfo=IST).isoformat()
+
+    b1, _ = rt_app.state.store.create_booking_with_hold(
+        shop_slug="kora-cuts-indiranagar",
+        service_id="haircut",
+        variant="Gents",
+        start_iso=sat_6pm,
+        duration_min=30,
+        capacity_chairs=2,
+        customer_name="Rohan",
+        customer_phone="+919900011122",
+        customer_note="",
+        channel="agent",
+        agent_name="Claude",
+        quote_inr=420,
+    )
+    assert b1 is not None and b1.short_code == "A1"
+
+    hub_client.post(
+        "/api/runtime-event",
+        json={"type": "booking_requested", "booking": b1.model_dump()},
+        headers={"X-Runtime-Token": "u3-own-tok"},
+    )
+
+    # Stranger sending "A1 yes" or "1" is refused / cannot decide
+    r_stranger_sc = hub_client.post(
+        "/api/mirror/send",
+        data={"owner_id": "whatsapp:+911234567890", "text": "A1 yes"},
+    )
+    assert "Refused" in r_stranger_sc.json()["replies"][0]
+    assert rt_app.state.store.get_booking(b1.id).status == "pending"
+
+    r_stranger_1 = hub_client.post(
+        "/api/mirror/send",
+        data={"owner_id": "whatsapp:+911234567890", "text": "1"},
+    )
+    assert "Welcome to Signboard" in r_stranger_1.json()["replies"][0]
+    assert rt_app.state.store.get_booking(b1.id).status == "pending"
+
+    # Even if an unowned shop has a pending booking on the bus, "1" from a number owning nothing must NOT decide it
+    hub_app.state.bus.upsert_booking(
+        {
+            "id": "bk_unowned",
+            "shop_slug": "unowned-shop",
+            "service_id": "haircut",
+            "start": sat_6pm,
+            "customer_name": "Guest",
+            "quote_inr": 200,
+            "status": "pending",
+            "short_code": "A9",
+        }
+    )
+    r_nobody_1 = hub_client.post(
+        "/api/mirror/send",
+        data={"owner_id": "whatsapp:+910000009999", "text": "1"},
+    )
+    assert "Welcome to Signboard" in r_nobody_1.json()["replies"][0]
+
+    # Seeded owner (OWNER_WHATSAPP_TO) confirms A1 yes!
+    r_owner = hub_client.post(
+        "/api/mirror/send",
+        data={"owner_id": "whatsapp:+919988776655", "text": "A1 yes"},
+    )
+    assert "Confirmed ✅" in r_owner.json()["replies"][0]
+    assert rt_app.state.store.get_booking(b1.id).status == "confirmed"
+
+
+def test_photo_from_different_owner_gets_numeric_slug_suffix(
+    tmp_path: Path,
+    sample_spec: ShopSpec,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SIGNBOARD_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SIGNBOARD_SHOPS_DIR", str(tmp_path / "shops"))
+    monkeypatch.setenv("RUNTIME_TOKEN", "u3-slug-tok")
+    monkeypatch.setattr(extract, "extract_shop_spec", lambda _img: sample_spec)
+
+    hub_app = create_hub_app(runtime_url="http://127.0.0.1:8801", runtime_token="u3-slug-tok")
+    hub_client = TestClient(hub_app)
+
+    r1 = hub_client.post(
+        "/api/mirror/send",
+        data={"owner_id": "whatsapp:+911111111111", "text": ""},
+        files={"file": ("card.png", b"png1", "image/png")},
+    )
+    assert r1.json()["spec"]["slug"] == "shree-salon"
+
+    # Different owner sending photo with same extracted slug gets numeric suffix, no takeover!
+    r2 = hub_client.post(
+        "/api/mirror/send",
+        data={"owner_id": "whatsapp:+912222222222", "text": ""},
+        files={"file": ("card.png", b"png2", "image/png")},
+    )
+    assert r2.json()["spec"]["slug"] == "shree-salon-2"
+
+    r3 = hub_client.post(
+        "/api/mirror/send",
+        data={"owner_id": "whatsapp:+913333333333", "text": ""},
+        files={"file": ("card.png", b"png3", "image/png")},
+    )
+    assert r3.json()["spec"]["slug"] == "shree-salon-3"
+
+    # Original owner still owns shree-salon
+    assert hub_app.state.engine.find_owner_for_shop("shree-salon") == "whatsapp:+911111111111"
+    assert hub_app.state.engine.find_owner_for_shop("shree-salon-2") == "whatsapp:+912222222222"
+    assert hub_app.state.engine.find_owner_for_shop("shree-salon-3") == "whatsapp:+913333333333"

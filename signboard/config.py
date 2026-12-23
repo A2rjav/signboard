@@ -50,6 +50,7 @@ class Settings:
     public_base_url: str
     booking_hold_ttl_seconds: int = 900
     whatsapp_customer_allowlist: tuple[str, ...] = ()
+    owner_whatsapp_to: str = ""
     readback_enabled: bool = True
 
     def shop_dir(self, slug: str) -> Path:
@@ -127,5 +128,6 @@ def get_settings() -> Settings:
         public_base_url=os.environ.get("PUBLIC_BASE_URL", runtime_url).rstrip("/"),
         booking_hold_ttl_seconds=hold_ttl,
         whatsapp_customer_allowlist=allowlist,
+        owner_whatsapp_to=os.environ.get("OWNER_WHATSAPP_TO", "").strip(),
         readback_enabled=readback_enabled,
     )

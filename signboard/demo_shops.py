@@ -9,8 +9,14 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
-from signboard.config import PROJECT_ROOT
+from signboard.config import PROJECT_ROOT, get_settings
 from signboard.models import Hours, Service, ShopSpec, Variant
+
+
+def get_demo_owner_id() -> str:
+    """Return OWNER_WHATSAPP_TO from settings when set, else 'demo-owner'."""
+    owner = get_settings().owner_whatsapp_to.strip()
+    return owner if owner else "demo-owner"
 
 
 def build_rules_source(
@@ -128,6 +134,7 @@ def unknown_policies() -> list[str]:
 def get_demo_shop_bundles() -> list[tuple[ShopSpec, str]]:
     """Return all 5 demo shop (ShopSpec, rules_source) bundles without invented read-back proof."""
     bundles: list[tuple[ShopSpec, str]] = []
+    demo_owner = get_demo_owner_id()
 
     # 1. Shree Unisex Salon (Indiranagar) — ₹300 haircut, +₹50 after 7pm, closed Tuesday
     shree_spec_path = PROJECT_ROOT / "demo" / "seeded_spec.json"
@@ -136,7 +143,7 @@ def get_demo_shop_bundles() -> list[tuple[ShopSpec, str]]:
         shree_spec = ShopSpec.model_validate_json(shree_spec_path.read_text(encoding="utf-8")).model_copy(
             update={
                 "category_type": "salon",
-                "owner_whatsapp": "whatsapp:+910000000001",
+                "owner_whatsapp": demo_owner,
                 "is_demo": True,
                 "approved_by_owner_on": None,
                 "checked_count": 0,
@@ -151,7 +158,7 @@ def get_demo_shop_bundles() -> list[tuple[ShopSpec, str]]:
             area="Indiranagar",
             city="Bengaluru",
             category_type="salon",
-            owner_whatsapp="whatsapp:+910000000001",
+            owner_whatsapp=demo_owner,
             hours=Hours(open="10:00", close="20:00", closed_days=[1], breaks=[]),
             chairs=2,
             owner_rules_text="Tuesday closed, after 7pm ₹50 extra, 2 chairs",
@@ -183,7 +190,7 @@ def get_demo_shop_bundles() -> list[tuple[ShopSpec, str]]:
         area="Indiranagar",
         city="Bengaluru",
         category_type="salon",
-        owner_whatsapp="whatsapp:+910000000002",
+        owner_whatsapp=demo_owner,
         hours=Hours(open="10:00", close="21:00", closed_days=[2], breaks=[]),
         chairs=2,
         owner_rules_text="Wednesday closed, after 6pm ₹100 peak-hour extra, 2 chairs",
@@ -228,7 +235,7 @@ def get_demo_shop_bundles() -> list[tuple[ShopSpec, str]]:
         area="Indiranagar",
         city="Bengaluru",
         category_type="salon",
-        owner_whatsapp="whatsapp:+910000000003",
+        owner_whatsapp=demo_owner,
         hours=Hours(open="09:30", close="20:30", closed_days=[6], breaks=[]),
         chairs=3,
         owner_rules_text="Sunday closed, flat rate all day (no evening surcharge), 3 chairs",
@@ -263,7 +270,7 @@ def get_demo_shop_bundles() -> list[tuple[ShopSpec, str]]:
         area="Indiranagar",
         city="Bengaluru",
         category_type="clinic",
-        owner_whatsapp="whatsapp:+910000000004",
+        owner_whatsapp=demo_owner,
         hours=Hours(open="09:00", close="19:00", closed_days=[6], breaks=[]),
         chairs=2,
         owner_rules_text="Sunday closed, 2 consultation rooms, walk-in or appointment",
@@ -305,7 +312,7 @@ def get_demo_shop_bundles() -> list[tuple[ShopSpec, str]]:
         area="Indiranagar",
         city="Bengaluru",
         category_type="tuition",
-        owner_whatsapp="whatsapp:+910000000005",
+        owner_whatsapp=demo_owner,
         hours=Hours(open="15:00", close="20:00", closed_days=[6], breaks=[]),
         chairs=4,
         owner_rules_text="Sunday closed, 4 seats per doubt-clearing slot, 3 PM to 8 PM",
