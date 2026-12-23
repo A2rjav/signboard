@@ -121,38 +121,76 @@ class HubEventBus:
             }
 
 
+MAX_WHATSAPP_CHARS = 1480
+
+
+def split_whatsapp_message(text: str, max_chars: int = MAX_WHATSAPP_CHARS) -> list[str]:
+    """Split an outgoing WhatsApp message into chunks strictly under 1,500 chars."""
+    if len(text) <= max_chars:
+        return [text]
+    chunks: list[str] = []
+    cur = ""
+    for line in text.splitlines(keepends=True):
+        if len(line) > max_chars:
+            if cur:
+                chunks.append(cur.rstrip("\n"))
+                cur = ""
+            start = 0
+            while start < len(line):
+                chunks.append(line[start : start + max_chars].rstrip("\n"))
+                start += max_chars
+            continue
+        if len(cur) + len(line) > max_chars:
+            if cur:
+                chunks.append(cur.rstrip("\n"))
+            cur = line
+        else:
+            cur += line
+    if cur:
+        chunks.append(cur.rstrip("\n"))
+    return [c for c in chunks if c] or [text[:max_chars]]
+
+
 def send(
     to: str,
     text: str,
     media_url: str | None = None,
     bus: HubEventBus | None = None,
 ) -> dict[str, Any]:
-    """Send an outbound WhatsApp message (mirror log + Twilio if configured)."""
+    """Send an outbound WhatsApp message (mirror log + Twilio if configured), kept under 1,500 chars."""
     sid = os.environ.get("TWILIO_ACCOUNT_SID", "").strip()
     token = os.environ.get("TWILIO_AUTH_TOKEN", "").strip()
     from_num = os.environ.get("TWILIO_WHATSAPP_FROM", "").strip()
 
+    chunks = split_whatsapp_message(text, max_chars=MAX_WHATSAPP_CHARS)
     twilio_sid: str | None = None
-    if sid and token and from_num and to.startswith("whatsapp:"):
-        try:
-            from twilio.rest import Client
+    last_entry: dict[str, Any] = {}
+    for idx, chunk in enumerate(chunks):
+        chunk_media = media_url if idx == 0 else None
+        if sid and token and from_num and to.startswith("whatsapp:"):
+            try:
+                from twilio.rest import Client
 
-            client = Client(sid, token)
-            kwargs: dict[str, Any] = {"from_": from_num, "to": to, "body": text}
-            if media_url:
-                kwargs["media_url"] = [media_url]
-            msg = client.messages.create(**kwargs)
-            twilio_sid = msg.sid
-        except Exception as exc:
-            logger.warning("Twilio send failed (mirror still recorded): %s", exc)
+                client = Client(sid, token)
+                kwargs: dict[str, Any] = {"from_": from_num, "to": to, "body": chunk}
+                if chunk_media:
+                    kwargs["media_url"] = [chunk_media]
+                msg = client.messages.create(**kwargs)
+                twilio_sid = msg.sid
+            except Exception as exc:
+                logger.warning("Twilio send failed (mirror still recorded): %s", exc)
 
-    entry = bus.append_mirror("out", to, text, media_url=media_url) if bus else {
-        "direction": "out",
-        "owner_id": to,
-        "text": text,
-        "media_url": media_url,
-    }
-    return {"ok": True, "twilio_sid": twilio_sid, "entry": entry}
+        last_entry = (
+            bus.append_mirror("out", to, chunk, media_url=chunk_media)
+            if bus
+            else {
+                "direction": "out",
+                "owner_id": to,
+                "text": chunk,
+                "media_url": chunk_media,
+            }
+        )
+    return {"ok": True, "twilio_sid": twilio_sid, "entry": last_entry, "chunks": len(chunks)}
 
 
 def _normalize_phone(phone: str | None) -> str:

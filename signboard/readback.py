@@ -171,7 +171,7 @@ def _default_tricky_questions(
         category="hours",
     )
 
-    # 8. Open questions from voice note / rules
+    # 8. Open questions from voice note / rules (always included)
     for oq in open_questions or []:
         if oq.strip():
             _add(oq.strip(), category="voice_open_question")
@@ -196,7 +196,53 @@ def _default_tricky_questions(
         when_iso=open_day.replace(hour=15, minute=0).isoformat(),
         category="capacity",
     )
-    return questions[:count]
+    return _ensure_open_questions(questions, open_questions, count)
+
+
+def _has_price_or_surcharge_leak(text: str) -> bool:
+    """Return True if generated question text leaks any rupee amount or surcharge figure."""
+    if not text:
+        return False
+    if re.search(r"₹\s*\d+", text):
+        return True
+    if re.search(r"\b(?:rs\.?|inr)\s*\d+", text, flags=re.IGNORECASE):
+        return True
+    if re.search(r"\b\d+(?:,\d+)*\s*(?:rupees?|rs\.?|inr)\b", text, flags=re.IGNORECASE):
+        return True
+    if re.search(
+        r"(?:\+\s*\d+|\b(?:extra|surcharge|add|plus|fee|charge|cost|price|worth)\s*(?:of\s*)?\d+|\b\d+\s*(?:extra|surcharge)\b)",
+        text,
+        flags=re.IGNORECASE,
+    ):
+        return True
+    return False
+
+
+def _ensure_open_questions(
+    questions: list[ReadbackQuestion],
+    open_questions: list[str] | None,
+    count: int,
+) -> list[ReadbackQuestion]:
+    """Guarantee all voice-note open questions are included and assign sequential q1..qN IDs."""
+    open_clean = [oq.strip() for oq in (open_questions or []) if oq and oq.strip()]
+    result = list(questions)
+    existing_lower = [q.question.strip().lower() for q in result]
+    for oq in open_clean:
+        oq_low = oq.lower()
+        if not any(oq_low in eq or eq in oq_low for eq in existing_lower):
+            result.append(ReadbackQuestion(id="oq", question=oq, category="voice_open_question"))
+            existing_lower.append(oq_low)
+
+    if len(result) > count:
+        open_items = [q for q in result if q.category == "voice_open_question"]
+        other_items = [q for q in result if q.category != "voice_open_question"]
+        keep_others = max(0, count - len(open_items))
+        result = other_items[:keep_others] + open_items
+
+    return [
+        q.model_copy(update={"id": f"q{idx}"})
+        for idx, q in enumerate(result, start=1)
+    ]
 
 
 def generate_readback_questions(
@@ -211,26 +257,63 @@ def generate_readback_questions(
     """Generate 8-10 tricky customer questions testing prices, evening rules, combos, and last slots."""
     base_questions = _default_tricky_questions(
         spec,
-        owner_rules_text=owner_rules_text,
+        owner_rules_text="",
         open_questions=open_questions,
         count=count,
     )
     if not use_llm:
         return base_questions
 
+    open_clean = [oq.strip() for oq in (open_questions or []) if oq and oq.strip()]
+    open_set_low = {oq.lower() for oq in open_clean}
+
+    def _is_valid_question(q: ReadbackQuestion) -> bool:
+        q_txt = (q.question or "").strip()
+        if not q_txt:
+            return False
+        if q.category == "voice_open_question" or q_txt.lower() in open_set_low:
+            return True
+        return not _has_price_or_surcharge_leak(q_txt)
+
     prompt = f"""You are writing {count} tricky customer test questions to verify a local shop's published prices and rules BEFORE going live.
 Shop: {spec.name} ({spec.area}, {spec.city})
+Hours: {spec.hours.open}-{spec.hours.close}
 Services (names only, no hints): {[s.name for s in spec.services]}
-Owner rules / transcript notes: {owner_rules_text or 'None'} | {voice_transcript or 'None'}
-Open questions from voice note: {open_questions or []}
+Open questions from voice note: {open_clean}
 
-Cover tricky cases: Saturday 6 pm price, evening surcharge boundary, combo vs single service, closed day, last slot of the day, after-closing refusal, variants (e.g. Gents/Ladies, Short/Long), and any open questions from the voice note.
+STRICT RULE: Questions may name services and times, but MUST NOT contain any rupee amount, price, or surcharge figure (never write ₹, Rs, INR, or extra charge numbers).
+Cover tricky cases: Saturday 6 pm price, evening surcharge boundary (e.g. 7:00 PM), combo vs single service, closed day, last slot of the day, after-closing refusal, variants (e.g. Gents/Ladies, Short/Long), and include any open questions from the voice note.
 Return exactly {count} concise questions with ids q1..q{count}. Include service_id, variant, and when_iso (IST +05:30) where relevant."""
     try:
         batch = llm.json_call(prompt=prompt, schema=_QuestionBatch, fast=True)
-        qs = list(batch.questions)[:count]
-        if len(qs) >= 8:
-            return qs
+        raw_qs = list(batch.questions)[:count]
+        valid_qs = [q for q in raw_qs if _is_valid_question(q)]
+        dropped = len(raw_qs) - len(valid_qs)
+        if dropped > 0 and len(valid_qs) < count:
+            need_more = count - len(valid_qs)
+            regen_prompt = f"""Write {need_more} replacement customer test questions for {spec.name} ({[s.name for s in spec.services]}).
+DO NOT include any rupee amount, price number, or surcharge figure anywhere in the question text. Only ask about services, times, availability, or capacity."""
+            try:
+                regen_batch = llm.json_call(prompt=regen_prompt, schema=_QuestionBatch, fast=True)
+                seen_q = {q.question.strip().lower() for q in valid_qs}
+                for rq in regen_batch.questions:
+                    if len(valid_qs) >= count:
+                        break
+                    if _is_valid_question(rq) and rq.question.strip().lower() not in seen_q:
+                        valid_qs.append(rq)
+                        seen_q.add(rq.question.strip().lower())
+            except Exception:
+                pass
+        if len(valid_qs) < min(count, 8):
+            seen_q = {q.question.strip().lower() for q in valid_qs}
+            for bq in base_questions:
+                if len(valid_qs) >= count:
+                    break
+                if bq.question.strip().lower() not in seen_q:
+                    valid_qs.append(bq)
+                    seen_q.add(bq.question.strip().lower())
+        if valid_qs:
+            return _ensure_open_questions(valid_qs, open_questions, count)
     except Exception:
         pass
     return base_questions
@@ -626,22 +709,82 @@ def compare_readback_answers(
     )
 
 
-def format_disagreements_message(report: ReadbackReport) -> str:
-    """Format read-back disagreements into numbered WhatsApp questions for the owner."""
-    if not report.disagreements:
-        return f"Read-back check passed ({report.checked_count}/{report.checked_total} checked)."
-    lines = [
-        f"Before going live, our double-check found {len(report.disagreements)} item(s) to confirm "
-        f"({report.checked_count}/{report.checked_total} matched):"
-    ]
-    for idx, d in enumerate(report.disagreements, start=1):
-        lines.append(
-            f"{idx}) {d.question}\n"
-            f"   Photo/voice: {d.raw_answer}\n"
-            f"   Published: {d.published_answer}"
-        )
-    lines.append("Reply with the right answer(s) to settle this and go live (e.g. '1=300' or plain text).")
-    return "\n".join(lines)
+def _truncate_field(text: str, limit: int) -> str:
+    s = (text or "").strip()
+    if len(s) <= limit:
+        return s
+    return s[: max(1, limit - 3)].rstrip() + "..."
+
+
+def select_disagreement_batch(
+    disagreements: list[ReadbackDisagreement],
+    *,
+    checked_count: int = 0,
+    checked_total: int = 0,
+    max_items: int = 4,
+    max_chars: int = 1480,
+    prefix: str = "",
+) -> tuple[list[ReadbackDisagreement], str]:
+    """Select up to 4 disagreements and format one WhatsApp message strictly under 1,500 chars."""
+    if not disagreements:
+        msg = f"{prefix}Read-back check passed ({checked_count}/{checked_total} checked)."
+        return [], msg[:max_chars]
+
+    total_rem = len(disagreements)
+    batch: list[ReadbackDisagreement] = []
+
+    def _render(items: list[ReadbackDisagreement]) -> str:
+        if len(items) < total_rem:
+            header = (
+                f"{prefix}Double-check found {total_rem} item(s) to confirm "
+                f"(showing 1-{len(items)} of {total_rem}, {checked_count}/{checked_total} matched):"
+            )
+            footer = "Reply with the right answer(s) for these items (e.g. '1=300' or plain text)."
+        else:
+            header = (
+                f"{prefix}Before going live, our double-check found {total_rem} item(s) to confirm "
+                f"({checked_count}/{checked_total} matched):"
+            )
+            footer = "Reply with the right answer(s) to settle this and go live (e.g. '1=300' or plain text)."
+        lines = [header]
+        for idx, d in enumerate(items, start=1):
+            lines.append(
+                f"{idx}) {_truncate_field(d.question, 180)}\n"
+                f"   Photo/voice: {_truncate_field(d.raw_answer, 140)}\n"
+                f"   Published: {_truncate_field(d.published_answer, 140)}"
+            )
+        lines.append(footer)
+        return "\n".join(lines)
+
+    for d in disagreements[:max_items]:
+        candidate = [*batch, d]
+        rendered = _render(candidate)
+        if len(rendered) <= max_chars or not batch:
+            batch = candidate
+        else:
+            break
+
+    final_msg = _render(batch)
+    if len(final_msg) > max_chars:
+        final_msg = final_msg[: max_chars - 3].rstrip() + "..."
+    return batch, final_msg
+
+
+def format_disagreements_message(
+    report: ReadbackReport,
+    *,
+    max_items: int = 4,
+    max_chars: int = 1480,
+) -> str:
+    """Format read-back disagreements into numbered WhatsApp questions (max 4, < 1,500 chars)."""
+    _, msg = select_disagreement_batch(
+        list(report.disagreements),
+        checked_count=report.checked_count,
+        checked_total=report.checked_total,
+        max_items=max_items,
+        max_chars=max_chars,
+    )
+    return msg
 
 
 def run_readback_test(
@@ -666,7 +809,7 @@ def run_readback_test(
         new_raw = answer_from_raw(
             touched_qs,
             image_bytes=image_bytes,
-            voice_transcript=voice_transcript or spec.voice_transcript,
+            voice_transcript=voice_transcript,
             owner_rules_text=owner_rules_text,
         )
         new_pub = answer_from_published(
@@ -686,15 +829,15 @@ def run_readback_test(
 
     questions = generate_readback_questions(
         spec,
-        owner_rules_text=owner_rules_text or spec.owner_rules_text,
-        voice_transcript=voice_transcript or spec.voice_transcript,
+        owner_rules_text="",
+        voice_transcript="",
         open_questions=open_questions,
         count=count,
     )
     raw_answers = answer_from_raw(
         questions,
         image_bytes=image_bytes,
-        voice_transcript=voice_transcript or spec.voice_transcript,
+        voice_transcript=voice_transcript,
         owner_rules_text=owner_rules_text,
     )
     published_answers = answer_from_published(

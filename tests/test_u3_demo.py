@@ -518,3 +518,345 @@ def test_booking_page_badge_keeps_checked_summary_with_wellknown_status(sample_s
     )
     assert "10/10 checked, approved by owner on 2026-12-23" in html_out
     assert "Listed on Wellknown (live)" in html_out
+
+
+def test_readback_no_voice_fallback_and_question_leak_guard(
+    tmp_path: Path,
+    sample_spec: ShopSpec,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SIGNBOARD_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SIGNBOARD_SHOPS_DIR", str(tmp_path / "shops"))
+    monkeypatch.setenv("RUNTIME_TOKEN", "u3-ind-tok")
+
+    # 1. No voice_transcript fallback when no voice note was sent
+    spec_with_leak = sample_spec.model_copy(
+        update={"voice_transcript": "LEAKED_FROM_SPEC", "owner_rules_text": "EXTRACTED_RULE_999"}
+    )
+    monkeypatch.setattr(extract, "extract_shop_spec", lambda _img: spec_with_leak)
+
+    captured_prompts: list[str] = []
+
+    def fake_json_call(prompt: str, schema: Any, image: Any = None, fast: bool = False) -> Any:
+        captured_prompts.append(prompt)
+        if schema.__name__ == "_QuestionBatch":
+            if len([p for p in captured_prompts if "replacement" in p.lower()]) == 0:
+                return readback._QuestionBatch(
+                    questions=[
+                        readback.ReadbackQuestion(id="q1", question="Is Haircut (Gents) ₹300 on Saturday 6pm?", service_id="haircut", variant="Gents", category="pricing"),
+                        readback.ReadbackQuestion(id="q2", question="Does after 7pm add Rs 50 extra?", category="evening_rule"),
+                        readback.ReadbackQuestion(id="q3", question="What is the price of Haircut (Gents) on Saturday at 6:00 PM?", service_id="haircut", variant="Gents", category="pricing"),
+                        readback.ReadbackQuestion(id="q4", question="How much is Beard Trim on Monday at 3:00 PM?", service_id="beard-trim", category="pricing"),
+                    ]
+                )
+            return readback._QuestionBatch(
+                questions=[
+                    readback.ReadbackQuestion(id="q5", question="What is the price of Hair Spa (Short) on Saturday?", service_id="hair-spa", variant="Short", category="pricing"),
+                    readback.ReadbackQuestion(id="q6", question="Is the shop open on Tuesday at 12:00 PM?", category="hours"),
+                ]
+            )
+        return readback._AnswerBatch(answers=[])
+
+    monkeypatch.setattr(llm, "json_call", fake_json_call)
+
+    qs = readback.generate_readback_questions(
+        spec_with_leak,
+        owner_rules_text="SECRET_EXTRACTED_₹50_RULE",
+        voice_transcript="SECRET_TRANSCRIPT",
+        open_questions=["Does the ₹50 evening charge apply to combos?"],
+        count=8,
+        use_llm=True,
+    )
+    # Prompt to question writer must not carry extracted rules
+    assert "SECRET_EXTRACTED_₹50_RULE" not in captured_prompts[0]
+    assert "SECRET_TRANSCRIPT" not in captured_prompts[0]
+    # Offending leaked questions dropped; clean time/service questions kept; voice open_question always included
+    q_texts = [q.question for q in qs]
+    assert not any("₹300" in t or "Rs 50" in t for t in q_texts)
+    assert "What is the price of Haircut (Gents) on Saturday at 6:00 PM?" in q_texts
+    assert "What is the price of Hair Spa (Short) on Saturday?" in q_texts
+    assert "Does the ₹50 evening charge apply to combos?" in q_texts
+
+    # run_readback_test without voice_transcript does NOT fall back to spec.voice_transcript
+    seen_raw_vt: list[str] = []
+    monkeypatch.setattr(
+        readback,
+        "answer_from_raw",
+        lambda questions, **kw: (seen_raw_vt.append(kw.get("voice_transcript", "")), [])[1],
+    )
+    monkeypatch.setattr(
+        readback,
+        "answer_from_published",
+        lambda questions, spec, **kw: [],
+    )
+    readback.run_readback_test(spec_with_leak, image_bytes=b"png", voice_transcript="", owner_rules_text="")
+    assert seen_raw_vt == [""]
+
+    # ConversationEngine also clears/omits spec.voice_transcript when no voice note was sent
+    hub_app = create_hub_app(runtime_url="http://127.0.0.1:8801", runtime_token="u3-ind-tok")
+    res = hub_app.state.engine.handle_message("owner-novoice", image_bytes=b"png")
+    assert res["spec"]["voice_transcript"] == ""
+
+
+def test_typed_owner_rules_before_photo_preserved(
+    tmp_path: Path,
+    sample_spec: ShopSpec,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SIGNBOARD_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SIGNBOARD_SHOPS_DIR", str(tmp_path / "shops"))
+    monkeypatch.setenv("RUNTIME_TOKEN", "u3-pre-tok")
+
+    rt_app = create_runtime_app(db_path=tmp_path / "rt.db", shops_dir=tmp_path / "rt_shops")
+    rt_client = TestClient(rt_app)
+    monkeypatch.setattr(
+        pipe_mod.httpx,
+        "put",
+        lambda url, **kw: rt_client.put(url.replace("http://127.0.0.1:8801", ""), **kw),
+    )
+
+    clean_spec = sample_spec.model_copy(update={"owner_rules_text": ""})
+    monkeypatch.setattr(extract, "extract_shop_spec", lambda _img: clean_spec)
+
+    seen_rules_gen: list[str] = []
+    monkeypatch.setattr(
+        rules_gen,
+        "generate_rules",
+        lambda spec, owner_rules_text, **kw: (seen_rules_gen.append(owner_rules_text), SAMPLE_RULES_SOURCE)[1],
+    )
+    seen_raw_rules: list[str] = []
+
+    def fake_rb(spec: ShopSpec, **kw: Any) -> Any:
+        seen_raw_rules.append(kw.get("owner_rules_text", ""))
+        q = ReadbackQuestion(id="q1", question="Haircut Gents?", service_id="haircut", variant="Gents", category="pricing")
+        ans = ReadbackAnswer(question_id="q1", answer="₹300", price_inr=300, available=True)
+        return readback.compare_readback_answers([q], [ans], [ans])
+
+    hub_app = create_hub_app(
+        runtime_url="http://127.0.0.1:8801",
+        runtime_token="u3-pre-tok",
+        staging_fn=lambda _s, _r: StagingReport(
+            provider="local",
+            checks=[CheckResult(name="exact_service_quotes", passed=True, detail="ok")],
+            failures=[],
+        ),
+        readback_fn=fake_rb,
+    )
+    client = TestClient(hub_app)
+
+    # Typed owner rules BEFORE photo must be preserved!
+    r_pre = client.post(
+        "/api/mirror/send",
+        data={"owner_id": "owner-pre-typed", "text": "Tuesday closed, after 7pm ₹50 extra"},
+    )
+    assert r_pre.json()["state"] == "awaiting_photo"
+    assert "Saved your rules" in r_pre.json()["replies"][0]
+
+    client.post(
+        "/api/mirror/send",
+        data={"owner_id": "owner-pre-typed", "text": ""},
+        files={"file": ("card.png", b"png", "image/png")},
+    )
+    client.post("/api/mirror/send", data={"owner_id": "owner-pre-typed", "text": "1"})
+    r_go = client.post("/api/mirror/send", data={"owner_id": "owner-pre-typed", "text": "0"})
+    assert r_go.json()["state"] == "live"
+    assert "Tuesday closed, after 7pm ₹50 extra" in seen_rules_gen[-1]
+    assert "Tuesday closed, after 7pm ₹50 extra" in seen_raw_rules[-1]
+
+
+def test_disagreement_batching_4_items_and_under_1500_chars(
+    tmp_path: Path,
+    sample_spec: ShopSpec,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from signboard.hub import whatsapp
+    from signboard.models import ReadbackDisagreement
+
+    monkeypatch.setenv("SIGNBOARD_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SIGNBOARD_SHOPS_DIR", str(tmp_path / "shops"))
+    monkeypatch.setenv("RUNTIME_TOKEN", "u3-batch-tok")
+
+    rt_app = create_runtime_app(db_path=tmp_path / "rt.db", shops_dir=tmp_path / "rt_shops")
+    rt_client = TestClient(rt_app)
+    monkeypatch.setattr(
+        pipe_mod.httpx,
+        "put",
+        lambda url, **kw: rt_client.put(url.replace("http://127.0.0.1:8801", ""), **kw),
+    )
+    monkeypatch.setattr(extract, "extract_shop_spec", lambda _img: sample_spec)
+    monkeypatch.setattr(rules_gen, "generate_rules", lambda *a, **kw: SAMPLE_RULES_SOURCE)
+
+    qs = [
+        ReadbackQuestion(id=f"q{i}", question=f"Price of service {i}? " + ("x" * 160), category="pricing")
+        for i in range(1, 7)
+    ]
+    raw_ans = [ReadbackAnswer(question_id=f"q{i}", answer="₹300 " + ("y" * 120), price_inr=300, available=True) for i in range(1, 7)]
+    pub_bad = [ReadbackAnswer(question_id=f"q{i}", answer="₹800 " + ("z" * 120), price_inr=800, available=True) for i in range(1, 7)]
+    rep_6_bad = readback.compare_readback_answers(qs, raw_ans, pub_bad)
+    rep_all_ok = readback.compare_readback_answers(qs, raw_ans, raw_ans)
+
+    formatted = readback.format_disagreements_message(rep_6_bad)
+    assert len(formatted) < 1500
+    assert "5)" not in formatted
+
+    rb_calls = {"n": 0}
+
+    def batch_rb(spec: ShopSpec, **kw: Any) -> Any:
+        rb_calls["n"] += 1
+        return rep_6_bad if rb_calls["n"] == 1 else rep_all_ok
+
+    hub_app = create_hub_app(
+        runtime_url="http://127.0.0.1:8801",
+        runtime_token="u3-batch-tok",
+        staging_fn=lambda _s, _r: StagingReport(
+            provider="local",
+            checks=[CheckResult(name="exact_service_quotes", passed=True, detail="ok")],
+            failures=[],
+        ),
+        readback_fn=batch_rb,
+    )
+    client = TestClient(hub_app)
+
+    client.post(
+        "/api/mirror/send",
+        data={"owner_id": "owner-batch", "text": ""},
+        files={"file": ("card.png", b"png", "image/png")},
+    )
+    client.post("/api/mirror/send", data={"owner_id": "owner-batch", "text": "1"})
+    r1 = client.post("/api/mirror/send", data={"owner_id": "owner-batch", "text": "Tuesday closed"})
+    assert r1.json()["state"] == "answering_readback"
+    msg1 = r1.json()["replies"][0]
+    assert len(msg1) < 1500
+    assert "1)" in msg1 and "5)" not in msg1
+
+    batch_len_1 = len(hub_app.state.engine.get_session("owner-batch").pending_readback_batch)
+    assert 1 <= batch_len_1 <= 4
+
+    # Answering batch 1 sends the next batch WITHOUT calling readback yet
+    ans_1 = ", ".join(f"{i}=300" for i in range(1, batch_len_1 + 1))
+    r2 = client.post("/api/mirror/send", data={"owner_id": "owner-batch", "text": ans_1})
+    assert r2.json()["state"] == "answering_readback"
+    assert rb_calls["n"] == 1
+    assert len(r2.json()["replies"][0]) < 1500
+
+    # Finish remaining batch(es)
+    while hub_app.state.engine.get_session("owner-batch").state == "answering_readback":
+        blen = len(hub_app.state.engine.get_session("owner-batch").pending_readback_batch)
+        ans = ", ".join(f"{i}=300" for i in range(1, blen + 1))
+        client.post("/api/mirror/send", data={"owner_id": "owner-batch", "text": ans})
+    assert hub_app.state.engine.get_session("owner-batch").state == "live"
+    assert rb_calls["n"] == 2
+
+    # whatsapp.send guarantees every outgoing message is < 1,500 chars
+    huge = "\n".join(f"Line {i}: " + ("a" * 80) for i in range(40))
+    whatsapp.send("whatsapp:+919876543210", huge, bus=hub_app.state.bus)
+    for entry in hub_app.state.bus.snapshot()["mirror_log"]:
+        if entry["direction"] == "out":
+            assert len(entry["text"]) < 1500
+
+
+def test_1_eq_abc_rejected_and_rule_answers_update_published_rule_not_price(
+    tmp_path: Path,
+    sample_spec: ShopSpec,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SIGNBOARD_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SIGNBOARD_SHOPS_DIR", str(tmp_path / "shops"))
+    monkeypatch.setenv("RUNTIME_TOKEN", "u3-rule-tok")
+
+    rt_app = create_runtime_app(db_path=tmp_path / "rt.db", shops_dir=tmp_path / "rt_shops")
+    rt_client = TestClient(rt_app)
+    monkeypatch.setattr(
+        pipe_mod.httpx,
+        "put",
+        lambda url, **kw: rt_client.put(url.replace("http://127.0.0.1:8801", ""), **kw),
+    )
+    monkeypatch.setattr(extract, "extract_shop_spec", lambda _img: sample_spec)
+
+    seen_rules_gen: list[str] = []
+    monkeypatch.setattr(
+        rules_gen,
+        "generate_rules",
+        lambda spec, owner_rules_text, **kw: (seen_rules_gen.append(owner_rules_text), SAMPLE_RULES_SOURCE)[1],
+    )
+
+    qs = [
+        ReadbackQuestion(id="q1", question="What is the price of Haircut (Gents)?", service_id="haircut", variant="Gents", category="pricing"),
+        ReadbackQuestion(id="q2", question="How much is Haircut (Gents) at 7:00 PM on Saturday?", service_id="haircut", variant="Gents", category="evening_rule"),
+        ReadbackQuestion(id="q3", question="What is the last slot before closing at 20:00?", service_id="haircut", category="last_slot"),
+    ]
+    raw_ans = [
+        ReadbackAnswer(question_id="q1", answer="₹300", price_inr=300, available=True, source="raw"),
+        ReadbackAnswer(question_id="q2", answer="Not stated", price_inr=None, available=None, source="raw"),
+        ReadbackAnswer(question_id="q3", answer="Not stated", available=None, source="raw"),
+    ]
+    pub_bad = [
+        ReadbackAnswer(question_id="q1", answer="₹800", price_inr=800, available=True, source="published"),
+        ReadbackAnswer(question_id="q2", answer="₹300", price_inr=300, available=True, source="published"),
+        ReadbackAnswer(question_id="q3", answer="Open until 20:00", available=True, source="published"),
+    ]
+    rep_bad = readback.compare_readback_answers(qs, raw_ans, pub_bad)
+    rep_ok = readback.compare_readback_answers(
+        qs,
+        [
+            ReadbackAnswer(question_id="q1", answer="₹300", price_inr=300, available=True, source="raw"),
+            ReadbackAnswer(question_id="q2", answer="₹350", price_inr=350, available=True, source="raw"),
+            ReadbackAnswer(question_id="q3", answer="Open until 21:00", available=True, source="raw"),
+        ],
+        [
+            ReadbackAnswer(question_id="q1", answer="₹300", price_inr=300, available=True, source="published"),
+            ReadbackAnswer(question_id="q2", answer="₹350", price_inr=350, available=True, source="published"),
+            ReadbackAnswer(question_id="q3", answer="Open until 21:00", available=True, source="published"),
+        ],
+    )
+
+    rb_calls = {"n": 0}
+
+    def fake_rb(spec: ShopSpec, **kw: Any) -> Any:
+        rb_calls["n"] += 1
+        return rep_bad if rb_calls["n"] == 1 else rep_ok
+
+    hub_app = create_hub_app(
+        runtime_url="http://127.0.0.1:8801",
+        runtime_token="u3-rule-tok",
+        staging_fn=lambda _s, _r: StagingReport(
+            provider="local",
+            checks=[CheckResult(name="exact_service_quotes", passed=True, detail="ok")],
+            failures=[],
+        ),
+        readback_fn=fake_rb,
+    )
+    client = TestClient(hub_app)
+
+    client.post(
+        "/api/mirror/send",
+        data={"owner_id": "owner-rule", "text": ""},
+        files={"file": ("card.png", b"png", "image/png")},
+    )
+    client.post("/api/mirror/send", data={"owner_id": "owner-rule", "text": "1"})
+    r_rb = client.post("/api/mirror/send", data={"owner_id": "owner-rule", "text": "Tuesday closed"})
+    assert r_rb.json()["state"] == "answering_readback"
+
+    # "1=abc" MUST NOT count as an answer to pricing question 1
+    r_abc = client.post(
+        "/api/mirror/send",
+        data={"owner_id": "owner-rule", "text": "1=abc, 2=after 7pm add Rs 50, 3=close at 9pm"},
+    )
+    assert r_abc.json()["state"] == "answering_readback"
+    assert "What is the price of Haircut (Gents)?" in r_abc.json()["replies"][0]
+    assert rb_calls["n"] == 1
+
+    # Free-text rule answer "after 7pm add Rs 50" must NOT overwrite Haircut price (₹300),
+    # and closing rule answer "close at 9pm" must update spec.hours.close -> "21:00" & rules!
+    sess = hub_app.state.engine.get_session("owner-rule")
+    assert sess.spec.services[0].variants[0].price_inr == 300
+    assert sess.spec.hours.close == "21:00"
+    assert "after 7pm add Rs 50" in sess.owner_rules_text
+
+    # Now supply valid price "300" (or "1=300") for remaining question 1 -> goes live!
+    r_done = client.post("/api/mirror/send", data={"owner_id": "owner-rule", "text": "1=300"})
+    assert r_done.json()["state"] == "live"
+    assert "after 7pm add Rs 50" in seen_rules_gen[-1]
+    assert "close at 9pm" in seen_rules_gen[-1]
+    llms = rt_client.get("/s/shree-salon/llms.txt").text
+    assert "Hours: 10:00 to 21:00 IST" in llms
