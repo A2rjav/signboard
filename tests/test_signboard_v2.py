@@ -1032,3 +1032,70 @@ def test_booking_safety_owner_check_expiry_and_required_phone(
         data={"owner_id": "whatsapp:+918800000001", "text": "A2 yes"},
     )
     assert "A2 already expired" in r_exp.json()["replies"][0]
+
+
+def test_find_shops_accepts_plain_when_phrases(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from signboard.runtime.mcp_server import _resolve_when
+
+    # Wednesday 2026-12-23 15:45 IST
+    ref_now = datetime(2026, 12, 23, 15, 45, tzinfo=IST)
+    assert _resolve_when("Saturday 6pm", now=ref_now).isoformat() == "2026-12-26T18:00:00+05:30"
+    assert _resolve_when("tomorrow morning", now=ref_now).isoformat() == "2026-12-24T10:00:00+05:30"
+    assert _resolve_when("today evening", now=ref_now).isoformat() == "2026-12-23T18:00:00+05:30"
+    assert _resolve_when("afternoon", now=ref_now).isoformat() == "2026-12-24T15:00:00+05:30"  # 15:00 passed at 15:45
+    assert _resolve_when("18:30", now=ref_now).isoformat() == "2026-12-23T18:30:00+05:30"
+    assert _resolve_when("6pm", now=ref_now).isoformat() == "2026-12-23T18:00:00+05:30"
+    assert _resolve_when("2026-12-26T18:00:00+05:30", now=ref_now).isoformat() == "2026-12-26T18:00:00+05:30"
+
+    monkeypatch.setenv("RUNTIME_TOKEN", "when-tok")
+    monkeypatch.delenv("HUB_URL", raising=False)
+    reset_demo.reset_local_demo(db_path=tmp_path / "demo.db", shops_dir=tmp_path / "shops")
+    rt_app = create_runtime_app(db_path=tmp_path / "demo.db", shops_dir=tmp_path / "shops")
+    client = TestClient(rt_app)
+
+    # Tool description mentions plain phrases and resolved_when
+    tools_res = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).json()
+    fs_tool = next(t for t in tools_res["result"]["tools"] if t["name"] == "find_shops")
+    assert "Saturday 6pm" in fs_tool["description"]
+    assert "resolved_when" in fs_tool["description"]
+
+    # Calling find_shops(when="Saturday 6pm", max_price=400) skips Kora Cuts (₹420 at 6pm) and returns resolved_when
+    res = client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "find_shops",
+                "arguments": {
+                    "area": "Indiranagar",
+                    "service": "haircut",
+                    "max_price": 400,
+                    "when": "Saturday 6pm",
+                },
+            },
+        },
+    ).json()
+    payload = json.loads(res["result"]["content"][0]["text"])
+    assert payload["ok"] is True
+    assert payload["resolved_when"] is not None
+    dt_res = datetime.fromisoformat(payload["resolved_when"])
+    assert dt_res.weekday() == 5 and dt_res.hour == 18 and dt_res.minute == 0
+    matched_slugs = [s["slug"] for s in payload["matching_shops"]]
+    assert "shree-unisex-salon" in matched_slugs
+    assert "kora-cuts-indiranagar" not in matched_slugs
+
+    # Unusable when phrase still returns clean error
+    bad_res = client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "find_shops", "arguments": {"when": "someday maybe"}},
+        },
+    ).json()
+    bad_payload = json.loads(bad_res["result"]["content"][0]["text"])
+    assert bad_payload["ok"] is False
+    assert "Invalid 'when'" in bad_payload["error"]

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -93,8 +94,10 @@ FIND_SHOPS_TOOL: dict[str, Any] = {
     "name": "find_shops",
     "description": (
         "Search all shops on this Signboard connector by area, service, max_price (INR), and optional "
-        "appointment datetime (when). Evaluates each shop's real rules (including evening surcharges and closed days) "
-        "and returns both matching_shops and skipped_shops with reasons."
+        "appointment time (when). Accepts ISO-8601 datetimes or plain phrases like 'Saturday 6pm', "
+        "'tomorrow morning', 'today evening', 'afternoon', or '18:30' (resolved in Asia/Kolkata IST and "
+        "returned as resolved_when). Evaluates each shop's real rules (including evening surcharges and "
+        "closed days) and returns both matching_shops and skipped_shops with reasons."
     ),
     "inputSchema": {
         "type": "object",
@@ -102,7 +105,13 @@ FIND_SHOPS_TOOL: dict[str, Any] = {
             "area": {"type": ["string", "null"], "description": "Optional area or city filter (e.g. 'Indiranagar')."},
             "service": {"type": ["string", "null"], "description": "Optional service keyword (e.g. 'haircut', 'facial', 'maths')."},
             "max_price": {"type": ["integer", "null"], "description": "Optional maximum price in INR (checked against the quoted price at 'when')."},
-            "when": {"type": ["string", "null"], "description": "Optional ISO-8601 datetime in IST (e.g. '2026-12-26T18:00:00+05:30')."},
+            "when": {
+                "type": ["string", "null"],
+                "description": (
+                    "Optional ISO-8601 datetime in IST (e.g. '2026-12-26T18:00:00+05:30') or plain phrase "
+                    "such as 'Saturday 6pm', 'tomorrow morning', 'today evening', 'afternoon', or '18:30'."
+                ),
+            },
         },
         "additionalProperties": False,
     },
@@ -185,6 +194,105 @@ def _match_service_for_search(spec: ShopSpec, service_query: str) -> tuple[Servi
     return best[1], best[2]
 
 
+_WEEKDAY_PATTERNS: list[tuple[str, int]] = [
+    (r"\b(?:monday|mon)\b", 0),
+    (r"\b(?:tuesday|tues?|tue)\b", 1),
+    (r"\b(?:wednesday|wed)\b", 2),
+    (r"\b(?:thursday|thurs?|thu)\b", 3),
+    (r"\b(?:friday|fri)\b", 4),
+    (r"\b(?:saturday|sat)\b", 5),
+    (r"\b(?:sunday|sun)\b", 6),
+]
+
+
+def _resolve_when(when_raw: str, *, now: datetime | None = None) -> datetime:
+    """Resolve an ISO-8601 datetime or plain phrase (e.g. 'Saturday 6pm', '18:30', 'tomorrow evening') in IST."""
+    raw = (when_raw or "").strip()
+    if not raw:
+        raise ValueError("Empty 'when' datetime")
+
+    try:
+        return parse_iso_ist(raw)
+    except ValueError:
+        pass
+
+    cur = (now or now_ist()).astimezone(IST)
+    text = raw.lower()
+
+    day_kind: str | None = None
+    target_wd: int | None = None
+    if re.search(r"\btomorrow\b", text):
+        day_kind = "tomorrow"
+    elif re.search(r"\btoday\b", text):
+        day_kind = "today"
+    else:
+        for pat, wd in _WEEKDAY_PATTERNS:
+            if re.search(pat, text):
+                day_kind = "weekday"
+                target_wd = wd
+                break
+
+    hh_mm: tuple[int, int] | None = None
+    m12 = re.search(r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b", text)
+    m24 = re.search(r"\b(\d{1,2}):(\d{2})\b", text)
+    if m12:
+        h = int(m12.group(1))
+        m = int(m12.group(2) or 0)
+        if not (1 <= h <= 12 and 0 <= m < 60):
+            raise ValueError(f"Invalid 'when' time in '{when_raw}'")
+        hh = h % 12 + (12 if m12.group(3) == "pm" else 0)
+        hh_mm = (hh, m)
+    elif m24:
+        h = int(m24.group(1))
+        m = int(m24.group(2))
+        if not (0 <= h <= 23 and 0 <= m < 60):
+            raise ValueError(f"Invalid 'when' time in '{when_raw}'")
+        hh_mm = (h, m)
+    elif re.search(r"\bmorning\b", text):
+        hh_mm = (10, 0)
+    elif re.search(r"\bafternoon\b", text):
+        hh_mm = (15, 0)
+    elif re.search(r"\bevening\b", text):
+        hh_mm = (18, 0)
+
+    if day_kind is None and hh_mm is None:
+        raise ValueError(f"Invalid 'when' datetime '{when_raw}'")
+
+    if day_kind == "today":
+        if hh_mm is not None:
+            hh, mm = hh_mm
+            return datetime(cur.year, cur.month, cur.day, hh, mm, tzinfo=IST)
+        if cur.hour < 15:
+            return datetime(cur.year, cur.month, cur.day, 15, 0, tzinfo=IST)
+        if cur.hour < 18:
+            return datetime(cur.year, cur.month, cur.day, 18, 0, tzinfo=IST)
+        nxt = (cur + timedelta(hours=1)).replace(minute=0, second=0, microsecond=0)
+        return nxt
+
+    if day_kind == "tomorrow":
+        d = (cur + timedelta(days=1)).date()
+        hh, mm = hh_mm if hh_mm is not None else (12, 0)
+        return datetime(d.year, d.month, d.day, hh, mm, tzinfo=IST)
+
+    if day_kind == "weekday":
+        assert target_wd is not None
+        hh, mm = hh_mm if hh_mm is not None else (12, 0)
+        ahead = (target_wd - cur.weekday()) % 7
+        d = (cur + timedelta(days=ahead)).date()
+        dt = datetime(d.year, d.month, d.day, hh, mm, tzinfo=IST)
+        if dt <= cur:
+            dt = dt + timedelta(days=7)
+        return dt
+
+    # Time-only phrase -> next matching moment today or tomorrow
+    assert hh_mm is not None
+    hh, mm = hh_mm
+    dt = datetime(cur.year, cur.month, cur.day, hh, mm, tzinfo=IST)
+    if dt <= cur:
+        dt = dt + timedelta(days=1)
+    return dt
+
+
 def _execute_find_shops(store: RuntimeStore, args: dict[str, Any]) -> dict[str, Any]:
     area = str(args.get("area") or "").strip()
     service_query = str(args.get("service") or "").strip()
@@ -195,9 +303,15 @@ def _execute_find_shops(store: RuntimeStore, args: dict[str, Any]) -> dict[str, 
     when_dt: datetime | None = None
     if when_raw:
         try:
-            when_dt = parse_iso_ist(when_raw)
+            when_dt = _resolve_when(when_raw)
         except ValueError:
-            return {"ok": False, "error": f"Invalid 'when' datetime '{when_raw}'", "matching_shops": [], "skipped_shops": []}
+            return {
+                "ok": False,
+                "error": f"Invalid 'when' datetime '{when_raw}'",
+                "resolved_when": None,
+                "matching_shops": [],
+                "skipped_shops": [],
+            }
 
     matching: list[dict[str, Any]] = []
     skipped: list[dict[str, Any]] = []
@@ -286,9 +400,11 @@ def _execute_find_shops(store: RuntimeStore, args: dict[str, Any]) -> dict[str, 
         )
 
     matching.sort(key=lambda s: int(s["quoted_price_inr"]))
+    resolved_iso = when_dt.isoformat() if when_dt else None
     return {
         "ok": True,
-        "query": {"area": area or None, "service": service_query or None, "max_price": max_price, "when": when_dt.isoformat() if when_dt else None},
+        "resolved_when": resolved_iso,
+        "query": {"area": area or None, "service": service_query or None, "max_price": max_price, "when": resolved_iso},
         "matching_shops": matching,
         "skipped_shops": skipped,
     }
