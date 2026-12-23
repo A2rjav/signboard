@@ -122,6 +122,17 @@ def test_hub_onboarding_and_booking_flow(
     assert "You're live" in r5.json()["replies"][0]
 
     # 6. Create booking in runtime & simulate runtime-event to hub
+    from datetime import datetime, timedelta
+    from signboard.runtime.store import IST
+
+    now = datetime.now(IST)
+    slot_day = next(
+        (now + timedelta(days=d)).date()
+        for d in range(1, 8)
+        if (now + timedelta(days=d)).date().weekday() != 1
+    )
+    slot_iso = datetime(slot_day.year, slot_day.month, slot_day.day, 18, 0, tzinfo=IST).isoformat()
+
     mcp_res = rt_client.post(
         "/s/shree-salon/mcp",
         json={
@@ -133,7 +144,7 @@ def test_hub_onboarding_and_booking_flow(
                 "arguments": {
                     "service_id": "haircut",
                     "variant": "Gents",
-                    "start": "2026-12-21T18:00:00+05:30",
+                    "start": slot_iso,
                     "customer_name": "Rohan",
                     "agent_name": "Claude",
                 },

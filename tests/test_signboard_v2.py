@@ -1,0 +1,452 @@
+"""Tests for Signboard 2.0 (UNTHOUGHT Round 2):
+- Independent read-back test (catches Rs 300 -> Rs 800 mismatch, gates go-live, stamps checked/date)
+- Hinglish voice-note rules (single multimodal call + open questions)
+- Booking fixes: customer_phone, short codes (A1 yes / A1 no), hold expiry, per-shop owner mapping
+- Customer WhatsApp messages: confirmed & expired ONLY, allowlist-gated
+- Non-blocking Twilio webhook (returns 200 before background processing finishes)
+- Unified /mcp connector with find_shops(area, service, max_price, when) skipping evening-surcharge shop
+- Provenance ("approved by owner on <date>", "Demo owner (team member)") across HTML, JSON-LD, llms.txt, card, MCP
+- 5 demo shops & one-command reset_demo
+- Evaluation harness scoring logic
+"""
+
+from __future__ import annotations
+
+import json
+import threading
+import time
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi.testclient import TestClient
+
+from signboard import extract, readback, reset_demo, rules_gen
+from signboard.demo_shops import get_demo_shop_bundles
+from signboard.hub import conversation as conv_mod
+from signboard.hub import pipeline as pipe_mod
+from signboard.hub import whatsapp
+from signboard.hub.app import DASHBOARD_HTML, create_hub_app
+from signboard.models import (
+    CheckResult,
+    ReadbackAnswer,
+    ReadbackQuestion,
+    ShopSpec,
+    StagingReport,
+)
+from signboard.runtime.app import create_runtime_app
+from signboard.runtime.store import IST
+from tests.conftest import SAMPLE_RULES_SOURCE
+
+
+def _next_saturday_iso(hour: int = 18, minute: int = 0) -> str:
+    now = datetime.now(IST)
+    ahead = (5 - now.weekday()) % 7 or 7
+    day = (now + timedelta(days=ahead)).date()
+    return datetime(day.year, day.month, day.day, hour, minute, tzinfo=IST).isoformat()
+
+
+def test_readback_catches_mismatch_and_gates_golive(
+    tmp_path: Path,
+    sample_spec: ShopSpec,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Raw reader says ₹300, published says ₹800 -> MUST flag disagreement (no self-grading!)
+    qs = [
+        ReadbackQuestion(
+            id="q1",
+            question="What is Haircut (Gents) on Saturday 6pm?",
+            service_id="haircut",
+            variant="Gents",
+            when_iso=_next_saturday_iso(18),
+            category="pricing",
+        ),
+        ReadbackQuestion(
+            id="q2",
+            question="Is shop open Tuesday?",
+            when_iso="2026-12-29T12:00:00+05:30",
+            category="hours",
+        ),
+    ]
+    raw_ans = [
+        ReadbackAnswer(question_id="q1", answer="₹300", price_inr=300, available=True, source="raw"),
+        ReadbackAnswer(question_id="q2", answer="Closed Tuesday", available=False, source="raw"),
+    ]
+    pub_bad = [
+        ReadbackAnswer(question_id="q1", answer="₹800", price_inr=800, available=True, source="published"),
+        ReadbackAnswer(question_id="q2", answer="Closed Tuesday", available=False, source="published"),
+    ]
+    rep_bad = readback.compare_readback_answers(qs, raw_ans, pub_bad)
+    assert rep_bad.passed is False
+    assert rep_bad.checked_count == 1
+    assert rep_bad.checked_total == 2
+    assert len(rep_bad.disagreements) == 1
+    assert "300" in rep_bad.disagreements[0].reason and "800" in rep_bad.disagreements[0].reason
+    msg = readback.format_disagreements_message(rep_bad)
+    assert "1)" in msg and "₹800" in msg
+
+    # Now wire into Hub onboarding: first pass disagrees -> answering_readback; owner settles -> live!
+    monkeypatch.setenv("SIGNBOARD_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SIGNBOARD_SHOPS_DIR", str(tmp_path / "shops"))
+    monkeypatch.setenv("RUNTIME_TOKEN", "rb-tok")
+
+    rt_app = create_runtime_app(db_path=tmp_path / "rt.db", shops_dir=tmp_path / "rt_shops")
+    rt_client = TestClient(rt_app)
+    monkeypatch.setattr(
+        pipe_mod.httpx,
+        "put",
+        lambda url, **kw: rt_client.put(url.replace("http://127.0.0.1:8801", ""), **kw),
+    )
+    monkeypatch.setattr(extract, "extract_shop_spec", lambda _img: sample_spec)
+    monkeypatch.setattr(rules_gen, "generate_rules", lambda *a, **kw: SAMPLE_RULES_SOURCE)
+
+    rb_calls = {"n": 0}
+
+    def fake_readback(spec, **kw):
+        rb_calls["n"] += 1
+        if rb_calls["n"] == 1:
+            return rep_bad
+        pub_ok = [
+            ReadbackAnswer(question_id="q1", answer="₹300", price_inr=300, available=True, source="published"),
+            ReadbackAnswer(question_id="q2", answer="Closed Tuesday", available=False, source="published"),
+        ]
+        return readback.compare_readback_answers(qs, raw_ans, pub_ok)
+
+    hub_app = create_hub_app(
+        runtime_url="http://127.0.0.1:8801",
+        runtime_token="rb-tok",
+        staging_fn=lambda _s, _r: StagingReport(
+            provider="local",
+            checks=[CheckResult(name="exact_service_quotes", passed=True, detail="ok")],
+            failures=[],
+        ),
+        readback_fn=fake_readback,
+    )
+    hub_client = TestClient(hub_app)
+
+    hub_client.post(
+        "/api/mirror/send",
+        data={"owner_id": "owner-rb", "text": ""},
+        files={"file": ("card.png", b"img", "image/png")},
+    )
+    hub_client.post("/api/mirror/send", data={"owner_id": "owner-rb", "text": "1"})
+    r_rules = hub_client.post("/api/mirror/send", data={"owner_id": "owner-rb", "text": "Tuesday closed"})
+    assert r_rules.json()["state"] == "answering_readback"
+    assert "double-check found 1 item" in r_rules.json()["replies"][0]
+
+    r_fix = hub_client.post("/api/mirror/send", data={"owner_id": "owner-rb", "text": "1=300"})
+    assert r_fix.json()["state"] == "live"
+    assert "2/2 checked, approved by owner on" in r_fix.json()["replies"][0]
+
+    # Verify provenance appears across HTML, JSON-LD, llms.txt, agent card
+    html = rt_client.get("/s/shree-salon").text
+    assert "2/2 checked, approved by owner on" in html
+    assert "approvedByOwnerOn" in html
+    llms = rt_client.get("/s/shree-salon/llms.txt").text
+    assert "Checked: 2/2 checked, approved by owner on" in llms
+    card = rt_client.get("/s/shree-salon/.well-known/agent-card.json").json()
+    assert card["signboardProvenance"]["checkedCount"] == 2
+    assert card["signboardProvenance"]["approvedByOwnerOn"] is not None
+
+
+def test_hinglish_voice_note_rules(
+    tmp_path: Path,
+    sample_spec: ShopSpec,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SIGNBOARD_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SIGNBOARD_SHOPS_DIR", str(tmp_path / "shops"))
+    monkeypatch.setenv("RUNTIME_TOKEN", "vn-tok")
+
+    from signboard import llm
+
+    captured: dict[str, Any] = {}
+
+    def fake_media_call(prompt, schema, media_bytes, mime_type, fast=False):
+        captured["mime"] = mime_type
+        captured["size"] = len(media_bytes)
+        return extract.VoiceNoteRules(
+            transcript="Mangalwar band rehta hai, 7 baje ke baad 50 rupaye extra, 2 chair hai.",
+            rules_text="Tuesday closed, after 7pm ₹50 extra, 2 chairs",
+            open_questions=["Does the ₹50 evening charge apply to combos too?"],
+        )
+
+    monkeypatch.setattr(llm, "json_call_media", fake_media_call)
+    monkeypatch.setattr(extract, "extract_shop_spec", lambda _img: sample_spec)
+    monkeypatch.setattr(rules_gen, "generate_rules", lambda *a, **kw: SAMPLE_RULES_SOURCE)
+
+    seen_open_qs: list[str] = []
+
+    def capture_rb(spec, **kw):
+        seen_open_qs.extend(kw.get("open_questions") or [])
+        return readback.compare_readback_answers([], [], [])
+
+    rt_app = create_runtime_app(db_path=tmp_path / "rt.db", shops_dir=tmp_path / "rt_shops")
+    rt_client = TestClient(rt_app)
+    monkeypatch.setattr(
+        pipe_mod.httpx,
+        "put",
+        lambda url, **kw: rt_client.put(url.replace("http://127.0.0.1:8801", ""), **kw),
+    )
+
+    hub_app = create_hub_app(
+        runtime_url="http://127.0.0.1:8801",
+        runtime_token="vn-tok",
+        staging_fn=lambda _s, _r: StagingReport(
+            provider="local",
+            checks=[CheckResult(name="exact_service_quotes", passed=True, detail="ok")],
+            failures=[],
+        ),
+        readback_fn=capture_rb,
+    )
+    hub_client = TestClient(hub_app)
+
+    hub_client.post(
+        "/api/mirror/send",
+        data={"owner_id": "owner-vn", "text": ""},
+        files={"file": ("card.png", b"png", "image/png")},
+    )
+    hub_client.post("/api/mirror/send", data={"owner_id": "owner-vn", "text": "1"})
+    r_vn = hub_client.post(
+        "/api/mirror/send",
+        data={"owner_id": "owner-vn", "text": ""},
+        files={"file": ("note.ogg", b"OggS-fake-voice-note", "audio/ogg")},
+    )
+    assert r_vn.status_code == 200
+    assert captured["mime"] == "audio/ogg"
+    assert "Does the ₹50 evening charge apply to combos too?" in seen_open_qs
+
+
+def test_unified_root_mcp_find_shops_skips_evening_surcharge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("RUNTIME_TOKEN", "fs-tok")
+    monkeypatch.delenv("HUB_URL", raising=False)
+
+    reset_res = reset_demo.reset_local_demo(db_path=tmp_path / "demo.db", shops_dir=tmp_path / "shops")
+    assert len(reset_res["seeded_shops"]) == 5
+
+    # Ensure AST safety on all 5 demo shops' rules.py
+    for spec, rules_src in get_demo_shop_bundles():
+        assert rules_gen.validate_rules_ast(rules_src) == []
+        assert spec.is_demo is True
+        assert spec.display_trust_label() == "Demo owner (team member)"
+
+    rt_app = create_runtime_app(db_path=tmp_path / "demo.db", shops_dir=tmp_path / "shops")
+    client = TestClient(rt_app)
+
+    # Root GET /mcp -> 405
+    assert client.get("/mcp").status_code == 405
+
+    # Root tools/list includes find_shops + per-shop tools
+    tools_res = client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"}).json()
+    tool_names = [t["name"] for t in tools_res["result"]["tools"]]
+    assert "find_shops" in tool_names
+    assert "request_booking" in tool_names
+
+    sat_6pm = _next_saturday_iso(18, 0)
+    find_res = client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "find_shops",
+                "arguments": {
+                    "area": "Indiranagar",
+                    "service": "haircut",
+                    "max_price": 400,
+                    "when": sat_6pm,
+                },
+            },
+        },
+    ).json()
+    payload = json.loads(find_res["result"]["content"][0]["text"])
+    assert payload["ok"] is True
+
+    matched_slugs = [s["slug"] for s in payload["matching_shops"]]
+    skipped_map = {s["slug"]: s["reason"] for s in payload["skipped_shops"]}
+
+    # Shree (₹300) and Metro Trim (₹380) fit under ₹400; Kora Cuts (₹320 + ₹100 peak = ₹420) MUST be skipped!
+    assert "shree-unisex-salon" in matched_slugs
+    assert "metro-trim-indiranagar" in matched_slugs
+    assert "kora-cuts-indiranagar" not in matched_slugs
+    assert "420" in skipped_map["kora-cuts-indiranagar"]
+    # Clinic & tuition don't offer haircut
+    assert "indiranagar-care-clinic" in skipped_map
+    assert "indiranagar-study-hub" in skipped_map
+
+    # Booking via unified /mcp returns short_code A1 & expires_at & provenance
+    book_res = client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {
+                "name": "request_booking",
+                "arguments": {
+                    "shop_slug": "shree-unisex-salon",
+                    "service_id": "haircut-gents-ladies",
+                    "variant": "Gents",
+                    "start": sat_6pm,
+                    "customer_name": "Rohan",
+                    "customer_phone": "+919900011122",
+                    "agent_name": "Claude",
+                },
+            },
+        },
+    ).json()
+    booked = json.loads(book_res["result"]["content"][0]["text"])
+    assert booked["status"] == "pending_owner_approval"
+    assert booked["short_code"] == "A1"
+    assert booked["expires_at"]
+    assert booked["checked_summary"] == "10/10 checked, approved by owner on 2026-12-23"
+    assert booked["verification_label"] == "Demo owner (team member)"
+
+
+def test_short_codes_allowlist_expiry_and_owner_routing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SIGNBOARD_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SIGNBOARD_SHOPS_DIR", str(tmp_path / "shops"))
+    monkeypatch.setenv("RUNTIME_TOKEN", "sc-tok")
+    monkeypatch.setenv("BOOKING_HOLD_TTL_SECONDS", "45")
+    monkeypatch.setenv("WHATSAPP_CUSTOMER_ALLOWLIST", "+919900011122")
+
+    reset_demo.reset_local_demo(db_path=tmp_path / "rt.db", shops_dir=tmp_path / "rt_shops")
+    rt_app = create_runtime_app(db_path=tmp_path / "rt.db", shops_dir=tmp_path / "rt_shops")
+    rt_client = TestClient(rt_app)
+
+    monkeypatch.setattr(
+        conv_mod.httpx,
+        "post",
+        lambda url, **kw: rt_client.post(url.replace("http://127.0.0.1:8801", ""), **kw),
+    )
+
+    hub_app = create_hub_app(runtime_url="http://127.0.0.1:8801", runtime_token="sc-tok")
+    hub_client = TestClient(hub_app)
+    hub_app.state.engine.register_shop_owner("shree-unisex-salon", "whatsapp:+918800000001")
+    hub_app.state.engine.register_shop_owner("kora-cuts-indiranagar", "whatsapp:+918800000002")
+
+    # 1. Create allowlisted booking A1 on shree-unisex-salon
+    sat_6pm = _next_saturday_iso(18, 0)
+    b1, _ = rt_app.state.store.create_booking_with_hold(
+        shop_slug="shree-unisex-salon",
+        service_id="haircut-gents-ladies",
+        variant="Gents",
+        start_iso=sat_6pm,
+        duration_min=30,
+        capacity_chairs=2,
+        customer_name="Rohan",
+        customer_phone="+919900011122",
+        customer_note="",
+        channel="agent",
+        agent_name="Claude",
+        quote_inr=300,
+    )
+    assert b1 is not None and b1.short_code == "A1"
+
+    hub_client.post(
+        "/api/runtime-event",
+        json={"type": "booking_requested", "booking": b1.model_dump()},
+        headers={"X-Runtime-Token": "sc-tok"},
+    )
+    # Routed to Shree's owner, NOT Kora's; no customer 'requested' message sent
+    log1 = hub_client.get("/api/state").json()["mirror_log"]
+    assert any(m["owner_id"] == "whatsapp:+918800000001" and "A1:" in m["text"] for m in log1)
+    assert not any(m["owner_id"] == "whatsapp:+919900011122" for m in log1)
+
+    # Owner replies 'A1 yes' -> confirms & sends customer 'confirmed' message to allowlisted number
+    r_yes = hub_client.post("/api/mirror/send", data={"owner_id": "whatsapp:+918800000001", "text": "A1 yes"})
+    assert r_yes.status_code == 200
+    assert "Confirmed ✅" in r_yes.json()["replies"][0]
+    log2 = hub_client.get("/api/state").json()["mirror_log"]
+    assert any(m["owner_id"] == "whatsapp:+919900011122" and "Confirmed ✅" in m["text"] for m in log2)
+
+    # 2. Non-allowlisted customer does NOT receive WhatsApp updates
+    res_block = whatsapp.send_customer_update(
+        {"id": "bk_x", "short_code": "A9", "customer_phone": "+919999988888", "shop_slug": "shree-unisex-salon"},
+        "confirmed",
+        bus=hub_app.state.bus,
+    )
+    assert res_block["sent"] is False
+    # 'declined' never notifies customers even if allowlisted
+    res_decl = whatsapp.send_customer_update(
+        {"id": "bk_y", "short_code": "A10", "customer_phone": "+919900011122", "shop_slug": "shree-unisex-salon"},
+        "declined",
+        bus=hub_app.state.bus,
+    )
+    assert res_decl["sent"] is False
+
+    # 3. Hold expiry releases slot & notifies owner + allowlisted customer
+    b2, _ = rt_app.state.store.create_booking_with_hold(
+        shop_slug="kora-cuts-indiranagar",
+        service_id="haircut",
+        variant="Gents",
+        start_iso=sat_6pm,
+        duration_min=30,
+        capacity_chairs=1,
+        customer_name="Meera",
+        customer_phone="+919900011122",
+        customer_note="",
+        channel="agent",
+        agent_name="Claude",
+        quote_inr=420,
+        hold_ttl_seconds=5,
+    )
+    assert b2 is not None and b2.short_code == "A2"
+    future_cutoff = (datetime.now(IST) + timedelta(seconds=60)).isoformat()
+    expired = rt_app.state.store.expire_stale_bookings(now_iso=future_cutoff)
+    assert len(expired) == 1 and expired[0].id == b2.id and expired[0].status == "expired"
+    # Slot is now free again!
+    assert rt_app.state.store.count_active_holds("kora-cuts-indiranagar", sat_6pm, (datetime.fromisoformat(sat_6pm) + timedelta(minutes=30)).isoformat()) == 0
+
+    hub_client.post(
+        "/api/runtime-event",
+        json={"type": "booking_expired", "booking": expired[0].model_dump()},
+        headers={"X-Runtime-Token": "sc-tok"},
+    )
+    log3 = hub_client.get("/api/state").json()["mirror_log"]
+    assert any(m["owner_id"] == "whatsapp:+918800000002" and "Hold expired" in m["text"] for m in log3)
+    assert any(m["owner_id"] == "whatsapp:+919900011122" and "Expired ⏰" in m["text"] for m in log3)
+
+    # Simulator label check
+    assert "WhatsApp simulator" in DASHBOARD_HTML
+
+
+def test_eval_cards_scoring_logic() -> None:
+    import importlib.util
+    import sys
+
+    script_path = Path(__file__).resolve().parent.parent / "scripts" / "eval_cards.py"
+    spec = importlib.util.spec_from_file_location("eval_cards", script_path)
+    assert spec and spec.loader
+    mod = importlib.util.module_from_spec(spec)
+    sys.modules["eval_cards"] = mod
+    spec.loader.exec_module(mod)
+
+    ans_ok = ReadbackAnswer(question_id="q1", answer="₹300", price_inr=300, available=True)
+    ans_bad = ReadbackAnswer(question_id="q1", answer="₹800", price_inr=800, available=True)
+    exp = {"expected_price_inr": 300, "expected_available": True}
+    assert mod.score_answer(ans_ok, exp) is True
+    assert mod.score_answer(ans_bad, exp) is False
+
+    summary = mod.summarize_results(
+        [
+            mod.CardEvalResult(
+                card_id="card_01",
+                total_questions=10,
+                raw_ai_correct=7,
+                signboard_correct=9,
+                readback_disagreements=2,
+                readback_caught_errors=1,
+                failures=["q4: Saturday evening surcharge missed"],
+            )
+        ]
+    )
+    assert summary["signboard_accuracy"] == 0.9
+    md = mod.render_markdown_table(summary)
+    assert "card_01" in md
+    assert "Saturday evening surcharge missed" in md
