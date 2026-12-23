@@ -42,7 +42,7 @@
   <img src="docs/readme/divider.svg" width="100%" alt="">
 </p>
 
-> **Demo video:** `<added at submission>`  
+> **Demo video (2:20):** https://youtu.be/WBoxkpLNhtY — the real app running locally, AI-voice narration, built with the scripts in [`video/`](video/)  
 > Before going live, Signboard runs an **independent read-back check** comparing one model reading of the raw photo and owner words against the `/mcp` quote function (`quote_service_booking`), and stamps every surface (`HTML`, `JSON-LD`, `llms.txt`, `A2A Agent Card`, and `/mcp`) with `N/N checked, approved by owner on <date>`. Seeded demo shops are marked `Seeded demo data: read-back test not run` with no approval date.  
 > **Honest status note:** All old live URLs from our 13 Dec hackathon have been removed so there are zero dead links. The in-browser preview is labelled **`WhatsApp simulator (in-browser)`** and is never presented as real WhatsApp. All 5 bundled demo shops are synthetic and labelled **`Demo owner (team member)`** — no unearned "verified" badges appear anywhere in this repo.
 
