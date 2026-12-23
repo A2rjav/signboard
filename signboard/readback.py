@@ -818,19 +818,27 @@ def select_disagreement_batch(
     batch: list[ReadbackDisagreement] = []
 
     def _render(items: list[ReadbackDisagreement]) -> str:
-        showing_note = f" (showing 1-{len(items)})" if len(items) < total_rem else ""
+        if len(items) < total_rem:
+            nums = [d.item_number if d.item_number is not None else i for i, d in enumerate(items, start=1)]
+            if nums == list(range(nums[0], nums[0] + len(nums))):
+                showing_note = f" (showing {nums[0]}-{nums[-1]})"
+            else:
+                showing_note = f" (showing {', '.join(map(str, nums))})"
+        else:
+            showing_note = ""
         header = (
             f"{prefix}Checked {total_q} bookings against your card and voice note: "
             f"{checked_count} match, {total_rem} to confirm{showing_note}."
         )
         lines = [header]
         for idx, d in enumerate(items, start=1):
+            num = d.item_number if d.item_number is not None else idx
             headline = _format_item_headline(d)
             raw_txt = _truncate_field(d.raw_answer, 80)
             pub_txt = _truncate_field(d.published_answer, 80)
-            hint = _format_item_reply_hint(idx, d)
+            hint = _format_item_reply_hint(num, d)
             lines.append(
-                f"{idx}) {headline}\n"
+                f"{num}) {headline}\n"
                 f"   Card + your words: {raw_txt} · Published: {pub_txt}\n"
                 f"   {hint}"
             )

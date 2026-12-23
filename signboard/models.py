@@ -144,6 +144,7 @@ class ReadbackDisagreement(BaseModel):
     raw: ReadbackAnswer | None = None
     published: ReadbackAnswer | None = None
     verdict: str = "disagreement"
+    item_number: int | None = None
 
 
 class ReadbackItem(BaseModel):

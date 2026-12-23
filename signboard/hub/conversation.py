@@ -124,18 +124,31 @@ def parse_numbered_answers(
     disagreements: list[ReadbackDisagreement] | None = None,
     questions: list[ReadbackQuestion] | None = None,
 ) -> tuple[dict[int, str], list[int]]:
-    """Parse owner replies to 1..N numbered questions; returns ({1-based idx: answer}, remaining_indices)."""
+    """Parse owner replies to numbered questions; returns ({item_number: answer}, remaining_numbers)."""
     stripped = (text or "").strip()
-    if total <= 0:
+    if disagreements:
+        valid_nums = [
+            d.item_number if d.item_number is not None else i
+            for i, d in enumerate(disagreements, start=1)
+        ]
+        d_by_num = {num: d for num, d in zip(valid_nums, disagreements)}
+    else:
+        if total <= 0:
+            return {}, []
+        valid_nums = list(range(1, total + 1))
+        d_by_num = {}
+
+    if not valid_nums:
         return {}, []
     if not stripped:
-        return {}, list(range(1, total + 1))
+        return {}, list(valid_nums)
 
+    valid_set = set(valid_nums)
     q_by_id = {q.id: q for q in (questions or [])}
 
-    def _is_pricing(idx: int) -> bool:
-        if disagreements and 1 <= idx <= len(disagreements):
-            d = disagreements[idx - 1]
+    def _is_pricing(num: int) -> bool:
+        d = d_by_num.get(num)
+        if d is not None:
             return _is_pricing_disagreement(d, q_by_id.get(d.question_id))
         return False
 
@@ -151,27 +164,27 @@ def parse_numbered_answers(
             start = m.end()
             end = matches[i + 1].start() if i + 1 < len(matches) else len(stripped)
             val = stripped[start:end].strip().rstrip(",;").strip()
-            if 1 <= idx <= total and not _is_unusable_answer(val, is_pricing=_is_pricing(idx)):
+            if idx in valid_set and not _is_unusable_answer(val, is_pricing=_is_pricing(idx)):
                 answered[idx] = val
-        remaining = [i for i in range(1, total + 1) if i not in answered]
+        remaining = [n for n in valid_nums if n not in answered]
         return answered, remaining
 
-    if _is_unusable_answer(stripped, is_pricing=(total == 1 and _is_pricing(1))):
-        return {}, list(range(1, total + 1))
+    if _is_unusable_answer(stripped, is_pricing=(len(valid_nums) == 1 and _is_pricing(valid_nums[0]))):
+        return {}, list(valid_nums)
 
-    if total == 1:
-        return {1: stripped}, []
+    if len(valid_nums) == 1:
+        return {valid_nums[0]: stripped}, []
 
     parts = [p.strip() for p in re.split(r"[\n;]+", stripped) if p.strip()]
-    if len(parts) == total:
+    if len(parts) == len(valid_nums):
         answered = {}
-        for idx, part in enumerate(parts, start=1):
-            if not _is_unusable_answer(part, is_pricing=_is_pricing(idx)):
-                answered[idx] = part
-        remaining = [i for i in range(1, total + 1) if i not in answered]
+        for num, part in zip(valid_nums, parts):
+            if not _is_unusable_answer(part, is_pricing=_is_pricing(num)):
+                answered[num] = part
+        remaining = [n for n in valid_nums if n not in answered]
         return answered, remaining
 
-    return {}, list(range(1, total + 1))
+    return {}, list(valid_nums)
 
 
 def _merge_text_lines(existing: str, addition: str) -> str:
@@ -329,6 +342,7 @@ class OwnerSession:
     retry_staging_pending: bool = False
     touched_readback_ids: set[str] = field(default_factory=set)
     settled_readback_ids: set[str] = field(default_factory=set)
+    readback_item_numbers: dict[str, int] = field(default_factory=dict)
     pending_requote_targets: dict[str, tuple[int | None, bool | None, str]] = field(default_factory=dict)
     pending_regen_needed: bool = False
     pending_live_update: tuple[str, int] | None = None
@@ -618,6 +632,46 @@ class ConversationEngine:
         sess.last_report = report
         return rules_source, report
 
+    @staticmethod
+    def _assign_stable_readback_numbers(
+        sess: OwnerSession,
+        disagreements: list[ReadbackDisagreement],
+        *,
+        reset: bool = False,
+    ) -> list[ReadbackDisagreement]:
+        """Assign or preserve each disagreement's original 1-based number until read-back ends."""
+        if reset:
+            sess.readback_item_numbers.clear()
+        used = set(sess.readback_item_numbers.values())
+        next_num = max(used, default=0) + 1
+        numbered: list[ReadbackDisagreement] = []
+        for d in disagreements:
+            num = sess.readback_item_numbers.get(d.question_id)
+            if num is None:
+                if d.item_number is not None and d.item_number not in used:
+                    num = d.item_number
+                else:
+                    num = next_num
+                    next_num += 1
+                sess.readback_item_numbers[d.question_id] = num
+                used.add(num)
+                if num >= next_num:
+                    next_num = num + 1
+            numbered.append(d.model_copy(update={"item_number": num}))
+        return numbered
+
+    @staticmethod
+    def _current_checked_count(sess: OwnerSession) -> int:
+        if not sess.last_readback:
+            return 0
+        if sess.last_readback.items:
+            return sum(
+                1
+                for it in sess.last_readback.items
+                if it.verdict == "match" or it.question_id in sess.settled_readback_ids
+            )
+        return sess.last_readback.checked_count
+
     def _send_next_readback_batch(
         self,
         sess: OwnerSession,
@@ -627,7 +681,7 @@ class ConversationEngine:
     ) -> str:
         batch, msg = readback.select_disagreement_batch(
             sess.pending_readback,
-            checked_count=sess.last_readback.checked_count if sess.last_readback else 0,
+            checked_count=self._current_checked_count(sess),
             checked_total=sess.last_readback.checked_total if sess.last_readback else len(sess.pending_readback),
             max_items=4,
             max_chars=1480,
@@ -672,15 +726,21 @@ class ConversationEngine:
             sess.last_readback = rb
             self.bus.update_pipeline("readback", rb.model_dump())
             if rb.disagreements:
+                reset_numbers = sess.state != "answering_readback"
                 sess.state = "answering_readback"
-                sess.pending_readback = list(rb.disagreements)
                 sess.settled_readback_ids = {
                     it.question_id for it in rb.items if it.verdict == "settled"
                 }
+                sess.pending_readback = self._assign_stable_readback_numbers(
+                    sess,
+                    list(rb.disagreements),
+                    reset=reset_numbers,
+                )
                 sess.pending_requote_targets.clear()
                 sess.pending_regen_needed = False
                 msg = self._send_next_readback_batch(sess, owner_id)
                 return {"state": sess.state, "replies": [msg]}
+            sess.readback_item_numbers.clear()
             self._stamp_approval(sess, rb)
         elif live_update is not None or sess.state == "live":
             self._stamp_approval(sess, None)
@@ -932,8 +992,12 @@ class ConversationEngine:
         rule_sentences: list[str] = []
         needs_regen = False
 
+        d_by_num = {
+            (item.item_number if item.item_number is not None else i): item
+            for i, item in enumerate(pending_rb, start=1)
+        }
         for idx in sorted(answered):
-            d = pending_rb[idx - 1]
+            d = d_by_num[idx]
             ans_val = answered[idx].strip()
             q_obj = q_by_id.get(d.question_id)
             pub_ans = d.published or pub_by_id.get(d.question_id)
@@ -1020,6 +1084,7 @@ class ConversationEngine:
 
     def _finalize_and_go_live(self, sess: OwnerSession, report: StagingReport) -> list[str]:
         assert sess.spec is not None
+        sess.readback_item_numbers.clear()
         if not sess.spec.approved_by_owner_on:
             self._stamp_approval(sess, sess.last_readback)
         promoted = pipeline.promote_to_runtime(
@@ -1437,7 +1502,20 @@ class ConversationEngine:
                             sess.owner_rules_text = _merge_text_lines(sess.owner_rules_text, clarification)
                             sess.raw_owner_text = _merge_text_lines(sess.raw_owner_text, clarification)
                             sess.spec = sess.spec.model_copy(update={"owner_rules_text": sess.owner_rules_text})
-                        remaining_batch = [active_batch[idx - 1] for idx in remaining_idxs]
+                        if sess.last_readback is not None and not sess.pending_regen_needed:
+                            sess.last_readback = readback.compare_readback_answers(
+                                sess.last_readback.questions,
+                                sess.last_readback.raw_answers,
+                                sess.last_readback.published_answers,
+                                settled_ids=sess.settled_readback_ids,
+                            )
+                            self.bus.update_pipeline("readback", sess.last_readback.model_dump())
+                        remaining_set = set(remaining_idxs)
+                        remaining_batch = [
+                            d
+                            for i, d in enumerate(active_batch, start=1)
+                            if (d.item_number if d.item_number is not None else i) in remaining_set
+                        ]
                         tail_pending = all_pending_rb[len(active_batch) :]
                         sess.pending_readback = remaining_batch + tail_pending
                     else:
@@ -1495,7 +1573,11 @@ class ConversationEngine:
                 sess.pending_requote_targets.clear()
                 sess.touched_readback_ids.clear()
                 if rb_settled.disagreements:
-                    sess.pending_readback = list(rb_settled.disagreements)
+                    sess.pending_readback = self._assign_stable_readback_numbers(
+                        sess,
+                        list(rb_settled.disagreements),
+                        reset=False,
+                    )
                     replies.append(self._send_next_readback_batch(sess, owner_id))
                     return {"state": sess.state, "replies": replies}
                 self._stamp_approval(sess, rb_settled)
@@ -1570,10 +1652,7 @@ class ConversationEngine:
                     sess.settled_readback_ids.add(q.id)
                 else:
                     got_str = readback._format_answer_summary(new_pub)
-                    item_num = next(
-                        (i for i, d in enumerate(sess.last_readback.disagreements, start=1) if d.question_id == q.id),
-                        1,
-                    )
+                    item_num = sess.readback_item_numbers.get(q.id, 1)
                     if new_pub.available is False:
                         keep_hint = f" Reply {item_num}=closed to keep it as published."
                     elif target_avail is False and new_pub.available is True:
@@ -1601,7 +1680,11 @@ class ConversationEngine:
 
             if rb_after.disagreements:
                 sess.state = "answering_readback"
-                sess.pending_readback = list(rb_after.disagreements)
+                sess.pending_readback = self._assign_stable_readback_numbers(
+                    sess,
+                    list(rb_after.disagreements),
+                    reset=False,
+                )
                 prefix = ("\n".join(still_open_notes) + "\n") if still_open_notes else ""
                 replies.append(self._send_next_readback_batch(sess, owner_id, prefix=prefix))
                 return {"state": sess.state, "replies": replies}

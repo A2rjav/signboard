@@ -763,8 +763,9 @@ def test_disagreement_batching_4_items_and_under_1500_chars(
 
     # Finish remaining batch(es)
     while hub_app.state.engine.get_session("owner-batch").state == "answering_readback":
-        blen = len(hub_app.state.engine.get_session("owner-batch").pending_readback_batch)
-        ans = ", ".join(f"{i}=300" for i in range(1, blen + 1))
+        batch = hub_app.state.engine.get_session("owner-batch").pending_readback_batch
+        nums = [d.item_number or i for i, d in enumerate(batch, start=1)]
+        ans = ", ".join(f"{n}=300" for n in nums)
         client.post("/api/mirror/send", data={"owner_id": "owner-batch", "text": ans})
     assert hub_app.state.engine.get_session("owner-batch").state == "live"
     assert rb_calls["n"] == 2

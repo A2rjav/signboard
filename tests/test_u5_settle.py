@@ -182,3 +182,144 @@ def test_u5_item1_open_wins_when_hours_block_inclusive_latest_booking_and_symmet
 
     r_keep_pub = client.post("/api/mirror/send", data={"owner_id": "own-still", "text": "1=closed"})
     assert r_keep_pub.json()["state"] == "live"
+
+
+def test_u5_item2_item_numbers_stay_stable_and_header_counts_stay_correct(
+    tmp_path: Path,
+    sample_spec: ShopSpec,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SIGNBOARD_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SIGNBOARD_SHOPS_DIR", str(tmp_path / "shops"))
+    monkeypatch.setenv("RUNTIME_TOKEN", "u5-item2-tok")
+
+    rt_app = create_runtime_app(db_path=tmp_path / "rt.db", shops_dir=tmp_path / "rt_shops")
+    rt_client = TestClient(rt_app)
+    monkeypatch.setattr(
+        pipe_mod.httpx,
+        "put",
+        lambda url, **kw: rt_client.put(url.replace("http://127.0.0.1:8801", ""), **kw),
+    )
+    monkeypatch.setattr(extract, "extract_shop_spec", lambda _img: sample_spec)
+    monkeypatch.setattr(
+        rules_gen,
+        "generate_rules",
+        lambda spec, owner_rules_text, **kw: build_rules_source(spec),
+    )
+
+    # 10 questions: q1..q8 match, q9 (item 1) and q10 (item 2) disagree
+    mon_830pm = readback._next_weekday_dt(0, 20, 30)
+    sat_times = [(10 + i, 0) for i in range(9)]
+    qs = [
+        ReadbackQuestion(
+            id=f"q{i}",
+            question=readback.render_booking_question("Haircut", "Gents", readback._next_weekday_dt(5, h, m)),
+            service_id="haircut",
+            variant="Gents",
+            when_iso=readback._next_weekday_dt(5, h, m).isoformat(),
+        )
+        for i, (h, m) in enumerate(sat_times, start=1)
+    ] + [
+        ReadbackQuestion(
+            id="q10",
+            question=readback.render_booking_question("Beard Trim & Styling", None, mon_830pm),
+            service_id="beard-trim",
+            when_iso=mon_830pm.isoformat(),
+        )
+    ]
+
+    raw_ans = [
+        ReadbackAnswer(question_id=f"q{i}", available=True, total_price_inr=300, reason="Rs 300", source="raw")
+        for i in range(1, 9)
+    ] + [
+        ReadbackAnswer(question_id="q9", available=True, total_price_inr=350, reason="Rs 350", source="raw"),
+        ReadbackAnswer(question_id="q10", available=True, total_price_inr=150, reason="Open till 8:30", source="raw"),
+    ]
+    pub_first = [
+        ReadbackAnswer(question_id=f"q{i}", available=True, total_price_inr=300, reason="Rs 300", source="published")
+        for i in range(1, 10)
+    ] + [
+        ReadbackAnswer(question_id="q10", available=False, total_price_inr=None, reason="Outside hours", source="published"),
+    ]
+    monkeypatch.setattr(readback, "generate_readback_questions", lambda *a, **kw: qs)
+    monkeypatch.setattr(readback, "answer_from_raw", lambda *a, **kw: raw_ans)
+
+    pub_calls = {"n": 0}
+    orig_pub = readback.answer_from_published
+
+    def controlled_pub(questions: list[ReadbackQuestion], spec: ShopSpec, **kw: Any) -> list[ReadbackAnswer]:
+        pub_calls["n"] += 1
+        if pub_calls["n"] == 1:
+            return pub_first
+        return orig_pub(questions, spec, **kw)
+
+    monkeypatch.setattr(readback, "answer_from_published", controlled_pub)
+
+    hub_app = create_hub_app(
+        runtime_url="http://127.0.0.1:8801",
+        runtime_token="u5-item2-tok",
+        staging_fn=lambda _s, _r: StagingReport(
+            provider="local",
+            checks=[CheckResult(name="exact_service_quotes", passed=True, detail="ok")],
+            failures=[],
+        ),
+    )
+    client = TestClient(hub_app)
+
+    # A. Partial settle: 1=300 settles item 1 -> item 2 stays numbered 2) and header shows "9 match, 1 to confirm."
+    client.post("/api/mirror/send", data={"owner_id": "own-stable", "text": ""}, files={"file": ("c.png", b"png", "image/png")})
+    client.post("/api/mirror/send", data={"owner_id": "own-stable", "text": "1"})
+    r_rb = client.post("/api/mirror/send", data={"owner_id": "own-stable", "text": "Tuesday closed"})
+    assert r_rb.json()["state"] == "answering_readback"
+    assert "8 match, 2 to confirm." in r_rb.json()["replies"][0]
+    assert "1) Haircut (Gents)" in r_rb.json()["replies"][0]
+    assert "2) Beard Trim & Styling, Mon 8:30 pm" in r_rb.json()["replies"][0]
+
+    r_part = client.post("/api/mirror/send", data={"owner_id": "own-stable", "text": "1=300"})
+    assert r_part.json()["state"] == "answering_readback"
+    part_msg = r_part.json()["replies"][0]
+    assert "9 match, 1 to confirm." in part_msg
+    assert "2) Beard Trim & Styling, Mon 8:30 pm" in part_msg
+    assert "Reply 2=open or 2=closed" in part_msg
+    assert "1)" not in part_msg
+
+    # Replying with old/wrong number 1=open must NOT settle item 2
+    r_wrong_num = client.post("/api/mirror/send", data={"owner_id": "own-stable", "text": "1=open"})
+    assert r_wrong_num.json()["state"] == "answering_readback"
+    assert "2) Beard Trim & Styling, Mon 8:30 pm" in r_wrong_num.json()["replies"][0]
+
+    # Replying 2=open uses stable item number 2 -> accepted and goes live
+    r_ok = client.post("/api/mirror/send", data={"owner_id": "own-stable", "text": "2=open"})
+    assert r_ok.json()["state"] == "live"
+    assert "10/10 checked, approved by owner on" in r_ok.json()["replies"][0]
+
+    # B. After regen where item 1 settled and item 2 still disagreed -> item 2 keeps number 2 & header "9 match, 1 to confirm."
+    pub_calls["n"] = 0
+    monkeypatch.setattr(
+        readback,
+        "answer_from_published",
+        lambda questions, spec, **kw: [
+            ReadbackAnswer(
+                question_id=q.id,
+                available=False if q.id == "q10" else True,
+                total_price_inr=None if q.id == "q10" else 300,
+                reason="Outside operating hours" if q.id == "q10" else "Rs 300",
+                source="published",
+            )
+            for q in questions
+        ],
+    )
+    client.post("/api/mirror/send", data={"owner_id": "own-stable2", "text": ""}, files={"file": ("c.png", b"png", "image/png")})
+    client.post("/api/mirror/send", data={"owner_id": "own-stable2", "text": "1"})
+    client.post("/api/mirror/send", data={"owner_id": "own-stable2", "text": "Tuesday closed"})
+    r_still2 = client.post("/api/mirror/send", data={"owner_id": "own-stable2", "text": "1=300, 2=open"})
+    assert r_still2.json()["state"] == "answering_readback"
+    still2_msg = r_still2.json()["replies"][0]
+    assert "9 match, 1 to confirm." in still2_msg
+    assert "Reply 2=closed to keep it as published." in still2_msg
+    assert "2) Beard Trim & Styling, Mon 8:30 pm" in still2_msg
+    assert "1)" not in still2_msg
+
+    r_close2 = client.post("/api/mirror/send", data={"owner_id": "own-stable2", "text": "2=closed"})
+    assert r_close2.json()["state"] == "live"
+
