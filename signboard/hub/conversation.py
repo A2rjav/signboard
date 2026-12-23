@@ -2042,6 +2042,14 @@ class ConversationEngine:
         """Restore the seeded demo shop state on the Hub and optionally reset bookings on Runtime."""
         if not self._is_boxlite_mode():
             state.clear_remote_deployment_state()
+            import shutil
+
+            seed_slugs = {s.slug for s, _ in demo_shops.get_demo_shop_bundles()}
+            shops_dir = get_settings().shops_dir
+            if shops_dir.is_dir():
+                for child in sorted(shops_dir.iterdir()):
+                    if child.is_dir() and child.name not in seed_slugs:
+                        shutil.rmtree(child, ignore_errors=True)
         res = self.seed_demo_shop(clear_existing=True)
         spec, rules_source, _ = self._load_seeded_demo_bundle()
         rt_url = (

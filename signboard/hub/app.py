@@ -3201,7 +3201,10 @@ def create_hub_app(
         if not provided and authorization and authorization.lower().startswith("bearer "):
             provided = authorization[7:].strip()
         if not provided or not expected or not hmac.compare_digest(provided, expected):
-            raise HTTPException(status_code=401, detail="Invalid or missing admin token")
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid or missing admin token (check ADMIN_TOKEN or RUNTIME_TOKEN)",
+            )
 
     @app.post("/api/demo/reset")
     def demo_reset(
@@ -3294,7 +3297,10 @@ def create_hub_app(
     ) -> dict[str, Any]:
         expected = runtime_token or os.environ.get("RUNTIME_TOKEN") or get_settings().runtime_token
         if x_runtime_token != expected:
-            raise HTTPException(status_code=401, detail="Invalid or missing runtime token")
+            raise HTTPException(
+                status_code=401,
+                detail="Invalid or missing runtime token (check RUNTIME_TOKEN)",
+            )
 
         evt_type = payload.get("type")
         if evt_type == "booking_requested":

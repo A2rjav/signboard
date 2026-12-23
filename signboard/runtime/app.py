@@ -69,7 +69,10 @@ def _base_url(request: Request) -> str:
 def _verify_token(token: str | None) -> None:
     expected = os.environ.get("RUNTIME_TOKEN", get_settings().runtime_token)
     if token != expected:
-        raise HTTPException(status_code=401, detail="Invalid or missing runtime token")
+        raise HTTPException(
+            status_code=401,
+            detail="Invalid or missing runtime token (check RUNTIME_TOKEN)",
+        )
 
 
 def create_runtime_app(
@@ -330,6 +333,17 @@ def create_runtime_app(
         if body is None:
             return Response(status_code=status_code)
         return JSONResponse(body, status_code=status_code)
+
+    @app.get("/internal/shops")
+    def internal_list_shops(
+        x_runtime_token: str | None = Header(default=None),
+    ) -> dict[str, Any]:
+        _verify_token(x_runtime_token)
+        shops = store.list_shops()
+        return {
+            "ok": True,
+            "shops": [{"slug": s["slug"], "name": s["spec"].name} for s in shops],
+        }
 
     @app.put("/internal/shops/{slug}")
     def internal_upsert_shop(

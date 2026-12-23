@@ -13,21 +13,22 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from signboard.config import configure_utf8_stdio, safe_print
+from signboard.config import configure_utf8_stdio, get_settings, safe_print
 
 
 def main() -> None:
     configure_utf8_stdio()
+    settings = get_settings()
     env = os.environ.copy()
-    hub_host = env.get("HUB_HOST", "127.0.0.1")
-    hub_port = env.get("HUB_PORT", "8800")
-    rt_host = env.get("RUNTIME_HOST", "127.0.0.1")
-    rt_port = env.get("RUNTIME_PORT", "8801")
+    hub_host = env.get("HUB_HOST", settings.hub_host)
+    hub_port = env.get("HUB_PORT", str(settings.hub_port))
+    rt_host = env.get("RUNTIME_HOST", settings.runtime_host)
+    rt_port = env.get("RUNTIME_PORT", str(settings.runtime_port))
 
     env.setdefault("HUB_URL", f"http://{hub_host}:{hub_port}")
     env.setdefault("RUNTIME_URL", f"http://{rt_host}:{rt_port}")
     env.setdefault("PUBLIC_BASE_URL", f"http://{rt_host}:{rt_port}")
-    env.setdefault("RUNTIME_TOKEN", "signboard-dev-token")
+    env.setdefault("RUNTIME_TOKEN", settings.runtime_token)
     env.setdefault("PYTHONIOENCODING", "utf-8:replace")
     env.setdefault("PYTHONUTF8", "1")
 

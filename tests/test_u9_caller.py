@@ -17,6 +17,7 @@ from fastapi.testclient import TestClient
 
 from signboard import caller_agent, reset_demo
 from signboard.hub.app import DASHBOARD_HTML, create_hub_app
+from signboard.models import ShopSpec
 from signboard.runtime.app import create_runtime_app
 from signboard.runtime.store import IST
 
@@ -351,4 +352,119 @@ def test_u9_item2_cp1252_stdout_and_entry_point_utf8_reconfigure(
     assert "configure_utf8_stdio" in run_local_src
     assert "PYTHONIOENCODING" in run_local_src
     assert "PYTHONUTF8" in run_local_src
+
+
+def test_u9_item3_reset_demo_token_resolution_401_hint_and_removes_non_seed_shops(
+    tmp_path: Path,
+    sample_spec: ShopSpec,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import subprocess
+    import sys
+
+    from signboard import config, demo_shops
+    from tests.conftest import SAMPLE_RULES_SOURCE
+
+    # 1. Both run_local.py and reset_demo.py use get_settings() for RUNTIME_TOKEN resolution (same as .env)
+    fake_root = tmp_path / "proj"
+    fake_root.mkdir()
+    (fake_root / ".env").write_text("RUNTIME_TOKEN=dotenv-shared-tok\n", encoding="utf-8")
+    monkeypatch.setattr(config, "PROJECT_ROOT", fake_root)
+    monkeypatch.delenv("SIGNBOARD_SKIP_DOTENV", raising=False)
+    monkeypatch.delenv("RUNTIME_TOKEN", raising=False)
+    assert config.get_settings().runtime_token == "dotenv-shared-tok"
+
+    run_local_src = (Path(__file__).resolve().parent.parent / "scripts" / "run_local.py").read_text(encoding="utf-8")
+    assert "get_settings()" in run_local_src
+    assert "settings.runtime_token" in run_local_src
+
+    # Restore test isolation before creating runtime
+    monkeypatch.setenv("SIGNBOARD_SKIP_DOTENV", "1")
+    monkeypatch.setenv("RUNTIME_TOKEN", "u9-reset-tok")
+    monkeypatch.setenv("SIGNBOARD_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SIGNBOARD_SHOPS_DIR", str(tmp_path / "shops"))
+
+    # 2. reset_local_demo removes non-seed shops from both DB and shops_dir
+    rt_db = tmp_path / "local.db"
+    rt_shops = tmp_path / "local_shops"
+    extra_spec = sample_spec.model_copy(update={"slug": "leftover-salon", "name": "Leftover Salon"})
+    from signboard.runtime.store import RuntimeStore
+
+    store = RuntimeStore(db_path=rt_db, shops_dir=rt_shops)
+    store.upsert_shop(spec=extra_spec, rules_source=SAMPLE_RULES_SOURCE)
+    (rt_shops / "orphan-dir").mkdir(parents=True, exist_ok=True)
+    local_res = reset_demo.reset_local_demo(db_path=rt_db, shops_dir=rt_shops)
+    assert set(local_res["removed_shops"]) >= {"leftover-salon", "orphan-dir"}
+    seed_slugs = {s.slug for s, _ in demo_shops.get_demo_shop_bundles()}
+    assert {s["slug"] for s in store.list_shops()} == seed_slugs
+    assert not (rt_shops / "leftover-salon").exists()
+    assert not (rt_shops / "orphan-dir").exists()
+
+    # 3. reset_remote_demo: wrong token gives 401 telling which env var to check; right token removes non-seed shops
+    rt_app = create_runtime_app(db_path=tmp_path / "remote.db", shops_dir=tmp_path / "remote_shops")
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(rt_app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{port}"
+    for _ in range(50):
+        try:
+            if httpx.get(f"{base_url}/health", timeout=0.5).status_code == 200:
+                break
+        except Exception:
+            time.sleep(0.05)
+
+    try:
+        # Add an extra non-seed shop via internal API
+        httpx.put(
+            f"{base_url}/internal/shops/leftover-onboarded",
+            json={
+                "spec": sample_spec.model_copy(update={"slug": "leftover-onboarded"}).model_dump(),
+                "rules_source": SAMPLE_RULES_SOURCE,
+            },
+            headers={"X-Runtime-Token": "u9-reset-tok"},
+            timeout=5.0,
+        ).raise_for_status()
+
+        # Server 401 detail mentions RUNTIME_TOKEN
+        bad_http = httpx.get(f"{base_url}/internal/shops", headers={"X-Runtime-Token": "wrong"}, timeout=5.0)
+        assert bad_http.status_code == 401
+        assert "RUNTIME_TOKEN" in bad_http.json()["detail"]
+
+        # reset_remote_demo with wrong token raises RuntimeError mentioning RUNTIME_TOKEN
+        with pytest.raises(RuntimeError, match="RUNTIME_TOKEN"):
+            reset_demo.reset_remote_demo(runtime_url=base_url, runtime_token="wrong-tok")
+
+        # CLI scripts/reset_demo.py --runtime-url with wrong token prints RUNTIME_TOKEN hint and exits 1
+        import os
+
+        cli_env = os.environ.copy()
+        cli_env["SIGNBOARD_SKIP_DOTENV"] = "1"
+        cli_env["RUNTIME_TOKEN"] = "wrong-tok"
+        proc = subprocess.run(
+            [sys.executable, "scripts/reset_demo.py", "--runtime-url", base_url],
+            env=cli_env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15.0,
+        )
+        assert proc.returncode == 1
+        assert "RUNTIME_TOKEN" in proc.stderr
+
+        # reset_remote_demo with matching token removes leftover-onboarded and leaves only the 5 seed shops
+        rem_res = reset_demo.reset_remote_demo(runtime_url=base_url, runtime_token="u9-reset-tok")
+        assert "leftover-onboarded" in rem_res["removed_shops"]
+        assert set(rem_res["seeded_shops"]) == seed_slugs
+
+        listed = httpx.get(
+            f"{base_url}/internal/shops",
+            headers={"X-Runtime-Token": "u9-reset-tok"},
+            timeout=5.0,
+        ).json()["shops"]
+        assert {s["slug"] for s in listed} == seed_slugs
+    finally:
+        server.should_exit = True
+        thread.join(timeout=3.0)
+
 
