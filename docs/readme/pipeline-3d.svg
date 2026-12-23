@@ -56,7 +56,7 @@
     <text x="16" y="92" font-family="ui-monospace, Menlo, monospace" font-size="11.5" fill="#FFD27A">• Rate-card photo</text>
     <text x="16" y="114" font-family="ui-monospace, Menlo, monospace" font-size="11.5" fill="#FFD27A">• Hinglish voice note</text>
     <text x="16" y="136" font-family="ui-monospace, Menlo, monospace" font-size="11.5" fill="#CDB3A1">• Non-blocking Twilio</text>
-    <text x="16" y="158" font-family="ui-monospace, Menlo, monospace" font-size="10.5" fill="#A89080">  200 OK &lt; 100ms</text>
+    <text x="16" y="158" font-family="ui-monospace, Menlo, monospace" font-size="10.5" fill="#A89080">  200 OK at once</text>
     </g>
   </g>
 

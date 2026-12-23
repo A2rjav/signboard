@@ -7,7 +7,7 @@
     <img src="https://img.shields.io/badge/UNTHOUGHT_Round_2-Diff_unthought--start...main-F5A511?style=for-the-badge&logo=git&logoColor=261711&labelColor=3A2318" alt="UNTHOUGHT diff">
   </a>
   <a href="#quickstart">
-    <img src="https://img.shields.io/badge/Pytest-33%2F33_Passing-2E7D4F?style=for-the-badge&logo=pytest&logoColor=white&labelColor=1F140E" alt="33/33 tests passing">
+    <img src="https://img.shields.io/badge/Pytest-Passing-2E7D4F?style=for-the-badge&logo=pytest&logoColor=white&labelColor=1F140E" alt="Tests passing">
   </a>
   <a href="#walkthrough">
     <img src="https://img.shields.io/badge/MCP-2025--06--18-2DD4BF?style=for-the-badge&labelColor=1F140E" alt="MCP 2025-06-18">
@@ -38,8 +38,8 @@
   <img src="docs/readme/divider.svg" width="100%" alt="">
 </p>
 
-> **Demo video:** *(link to be added before final submission)*  
-> **Why we're different from Agent24, Meta Business AI, and Google AI Mode:** those tools summarize or route conversations from unverified listings, while Signboard runs an **independent two-reader read-back check** before publishing and stamps every surface (`HTML`, `JSON-LD`, `llms.txt`, `A2A Agent Card`, and `/mcp`) with the owner's approval date.  
+> **Demo video:** `<added at submission>`  
+> Signboard runs an **independent two-reader read-back check** before publishing and stamps every surface (`HTML`, `JSON-LD`, `llms.txt`, `A2A Agent Card`, and `/mcp`) with the owner's approval date.  
 > **Honest status note:** All old live URLs from our 13 Dec hackathon have been removed so there are zero dead links. The in-browser preview is labelled **`WhatsApp simulator (in-browser)`** and is never presented as real WhatsApp. All 5 bundled demo shops are synthetic and labelled **`Demo owner (team member)`** — no unearned "verified" badges appear anywhere in this repo.
 
 ---
@@ -165,8 +165,9 @@ Compare every line built in this 48-hour buildathon against our 13 Dec baseline 
 | **Non-blocking Twilio webhook** | Signature check + instant `200 OK` via `BackgroundTasks` (never hits Twilio's 15s limit) | [`signboard/hub/app.py`](signboard/hub/app.py) |
 | **Allowlisted customer updates** | Only `confirmed` and `expired` messages sent to `WHATSAPP_CUSTOMER_ALLOWLIST` | [`signboard/hub/whatsapp.py`](signboard/hub/whatsapp.py) |
 | **Dated provenance everywhere** | `approved_by_owner_on`, `checked_summary`, honest trust label on HTML, JSON-LD, `llms.txt`, A2A card, MCP | [`signboard/runtime/pages.py`](signboard/runtime/pages.py), [`signboard/models.py`](signboard/models.py) |
-| **5 demo shops + `reset_demo`** | One-command reset of shops, bookings, holds, and short codes for video retakes | [`signboard/demo_shops.py`](signboard/demo_shops.py), [`scripts/reset_demo.py`](scripts/reset_demo.py) |
+| **5 demo shops + `reset_demo`** | One-command reset of shops, bookings, holds, and short codes for video retakes | [`signboard/demo_shops.py`](signboard/demo_shops.py), [`signboard/reset_demo.py`](signboard/reset_demo.py), [`scripts/reset_demo.py`](scripts/reset_demo.py) |
 | **20-card eval harness** | Reproducible script scoring raw AI vs Signboard against hand-checked answers, failures included | [`scripts/eval_cards.py`](scripts/eval_cards.py) |
+| **Signboard 2.0 test suite** | Read-back gating, Hinglish voice rules, unified `/mcp`, short codes, hold expiry, allowlist, and eval scoring tests | [`tests/test_signboard_v2.py`](tests/test_signboard_v2.py) |
 
 <p align="center">
   <img src="docs/readme/divider.svg" width="100%" alt="">
@@ -189,12 +190,14 @@ python scripts/eval_cards.py --manifest eval_data/cards.jsonl --out eval_results
 ## Quickstart
 
 ```bash
+git clone https://github.com/A2rjav/signboard.git
+cd signboard
 python -m venv .venv
 # Windows PowerShell: .\.venv\Scripts\Activate.ps1
 # Linux / macOS:      source .venv/bin/activate
 pip install -r requirements.txt
 
-# 33/33 unit & integration tests passing
+# Run unit & integration tests (no API key needed)
 python -m pytest -q
 
 # Seed/reset all 5 demo shops for video retakes
@@ -204,12 +207,12 @@ python scripts/reset_demo.py
 python scripts/run_local.py
 ```
 
-### Environment variables (`.env` — never committed)
+### Environment variables (`.env` — see [`.env.example`](.env.example), never committed)
 
-- **Core / LLM:** `GEMINI_API_KEY`, `GEMINI_MODEL`, `GEMINI_MODEL_FAST`
-- **Signboard 2.0 flags:** `READBACK_ENABLED=1`, `BOOKING_HOLD_TTL_SECONDS=900` (`45` for demo), `WHATSAPP_CUSTOMER_ALLOWLIST=+91...,+91...`
-- **Twilio WhatsApp:** `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_WHATSAPP_FROM`, `OWNER_WHATSAPP_TO`
-- **Routing / tokens:** `HUB_URL`, `HUB_PUBLIC_URL`, `RUNTIME_URL`, `RUNTIME_PUBLIC_URL`, `RUNTIME_TOKEN`, `ADMIN_TOKEN`
+- **Required for the full live demo (LLM extraction, voice notes, read-back, caller agent):** `GEMINI_API_KEY` (optional model overrides: `GEMINI_MODEL`, `GEMINI_MODEL_FAST`)
+- **Optional — Signboard 2.0 flags:** `READBACK_ENABLED=1`, `BOOKING_HOLD_TTL_SECONDS=900` (`45` for demo), `WHATSAPP_CUSTOMER_ALLOWLIST=+91...,+91...`
+- **Optional — Twilio WhatsApp (omit to use the in-browser WhatsApp simulator only):** `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_WHATSAPP_FROM`, `OWNER_WHATSAPP_TO`
+- **Optional — Local / tunnel URLs & tokens:** `HUB_URL`, `HUB_PUBLIC_URL`, `RUNTIME_URL`, `RUNTIME_PUBLIC_URL`, `PUBLIC_BASE_URL`, `RUNTIME_TOKEN`, `ADMIN_TOKEN`
 
 <p align="center">
   <img src="docs/readme/divider.svg" width="100%" alt="">
@@ -217,12 +220,14 @@ python scripts/run_local.py
 
 ## Disclosures & Provenance
 
-- **Pre-existing code (13 Dec 2026):** Core FastAPI Hub/Runtime, AST-checked `rules.py` execution, SQLite `BEGIN IMMEDIATE` holds, 7-check contract suite, and local/sandbox adapters existed at tag `unthought-start` (commit `8a49785`, built for Agent Stack 48).
+- **Pre-existing code (13 Dec 2026):** Core FastAPI Hub/Runtime, AST-checked `rules.py` execution, SQLite `BEGIN IMMEDIATE` holds, 7-check contract suite, and local/sandbox adapters existed at tag `unthought-start` (commit `8a49785`, built for Agent Stack 48). Prototype submission materials from that event are archived in [`docs/archive/agent-stack-48/`](docs/archive/agent-stack-48/).
 - **New in UNTHOUGHT (22–24 Dec 2026):** Listed above — full diff at [`unthought-start...main`](https://github.com/A2rjav/signboard/compare/unthought-start...main).
-- **Data & third-party files:** Synthetic demo rate card (`demo/shree_salon.png`), seeded shop configs ([`signboard/demo_shops.py`](signboard/demo_shops.py)), and vendor API reference docs (`docs/vendor/`).
+- **Third-party vendor documentation:** [`docs/vendor/boxlite`](docs/vendor/boxlite), [`docs/vendor/sandcovery`](docs/vendor/sandcovery), and [`docs/vendor/wellknown`](docs/vendor/wellknown) are API reference files copied from those vendors' public docs.
+- **Libraries & external services:** Built with `fastapi`, `uvicorn`, `httpx`, `pydantic`, `python-dotenv`, `google-genai`, `jinja2`, `python-multipart`, `pillow`, `mcp`, `pynacl`, `twilio`, `pytest`, and `pytest-asyncio` (see [`requirements.txt`](requirements.txt)). External services used in the live demo are the Gemini API (`google-genai`) and Twilio WhatsApp sandbox (`twilio`).
+- **Demo data:** Synthetic demo rate card (`demo/shree_salon.png`) and seeded shop configs ([`signboard/demo_shops.py`](signboard/demo_shops.py)).
 - **AI coding agents:** Parts of this codebase were drafted with AI coding agents under human review and test verification.
 - **No unearned verification:** Shops without explicit real-owner approval are anonymised and labelled `Demo owner (team member)`.
 
 ## License
 
-MIT
+[MIT](LICENSE)
