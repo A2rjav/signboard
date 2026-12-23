@@ -3208,7 +3208,7 @@ def create_hub_app(
                         logger.warning("Twilio media download failed for %s: %s", from_num, exc)
                         whatsapp.send(
                             from_num,
-                            f"Could not download your WhatsApp attachment ({exc}). Please try sending it again.",
+                            "Could not download your WhatsApp attachment. Please send it again.",
                             bus=engine.bus,
                         )
                         return
