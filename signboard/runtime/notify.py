@@ -12,17 +12,17 @@ from signboard.models import Booking
 logger = logging.getLogger(__name__)
 
 
-def notify_booking_requested(booking: Booking) -> bool:
-    """POST {type: 'booking_requested', booking} to HUB_URL/api/runtime-event."""
+def notify_event(event_type: str, booking: Booking) -> bool:
+    """POST {type: event_type, booking} to HUB_URL/api/runtime-event."""
     hub_url = os.environ.get("HUB_URL", "").strip().rstrip("/")
     if not hub_url:
-        logger.debug("HUB_URL not set; skipping runtime notification for %s", booking.id)
+        logger.debug("HUB_URL not set; skipping runtime notification %s for %s", event_type, booking.id)
         return False
 
     token = os.environ.get("RUNTIME_TOKEN", "signboard-dev-token")
     url = f"{hub_url}/api/runtime-event"
     payload = {
-        "type": "booking_requested",
+        "type": event_type,
         "booking": booking.model_dump(),
     }
     try:
@@ -42,3 +42,13 @@ def notify_booking_requested(booking: Booking) -> bool:
     except Exception as exc:
         logger.warning("Could not notify hub at %s: %s", url, exc)
         return False
+
+
+def notify_booking_requested(booking: Booking) -> bool:
+    """POST {type: 'booking_requested', booking} to HUB_URL/api/runtime-event."""
+    return notify_event("booking_requested", booking)
+
+
+def notify_booking_expired(booking: Booking) -> bool:
+    """POST {type: 'booking_expired', booking} to HUB_URL/api/runtime-event."""
+    return notify_event("booking_expired", booking)

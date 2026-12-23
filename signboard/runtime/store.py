@@ -65,6 +65,7 @@ class RuntimeStore:
                         spec_json TEXT NOT NULL,
                         rules_source TEXT NOT NULL,
                         rules_path TEXT NOT NULL,
+                        owner_whatsapp TEXT,
                         wellknown_status TEXT,
                         wellknown_id TEXT,
                         updated_at TEXT NOT NULL
@@ -89,7 +90,10 @@ class RuntimeStore:
                         start TEXT NOT NULL,
                         end_iso TEXT NOT NULL,
                         customer_name TEXT NOT NULL,
+                        customer_phone TEXT,
                         customer_note TEXT NOT NULL,
+                        short_code TEXT,
+                        expires_at TEXT,
                         channel TEXT NOT NULL,
                         agent_name TEXT,
                         status TEXT NOT NULL,
@@ -104,6 +108,7 @@ class RuntimeStore:
                         end_iso TEXT NOT NULL,
                         chair_idx INTEGER NOT NULL,
                         status TEXT NOT NULL,
+                        expires_at TEXT,
                         created_at TEXT NOT NULL
                     );
                     CREATE INDEX IF NOT EXISTS idx_holds_shop_time
@@ -114,8 +119,58 @@ class RuntimeStore:
                     );
                     """
                 )
+                # Idempotent column migrations for existing SQLite DBs
+                self._ensure_column(conn, "shops", "owner_whatsapp", "TEXT")
+                self._ensure_column(conn, "bookings", "customer_phone", "TEXT")
+                self._ensure_column(conn, "bookings", "short_code", "TEXT")
+                self._ensure_column(conn, "bookings", "expires_at", "TEXT")
+                self._ensure_column(conn, "slot_holds", "expires_at", "TEXT")
             finally:
                 conn.close()
+
+    @staticmethod
+    def _ensure_column(conn: sqlite3.Connection, table: str, column: str, col_type: str) -> None:
+        cols = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})").fetchall()}
+        if column not in cols:
+            conn.execute(f"ALTER TABLE {table} ADD COLUMN {column} {col_type}")
+
+    @staticmethod
+    def _row_to_booking(row: sqlite3.Row) -> Booking:
+        keys = set(row.keys())
+        return Booking(
+            id=row["id"],
+            shop_slug=row["shop_slug"],
+            service_id=row["service_id"],
+            variant=row["variant"],
+            start=row["start"],
+            customer_name=row["customer_name"],
+            customer_phone=row["customer_phone"] if "customer_phone" in keys else None,
+            customer_note=row["customer_note"],
+            short_code=row["short_code"] if "short_code" in keys else None,
+            expires_at=row["expires_at"] if "expires_at" in keys else None,
+            channel=row["channel"],
+            agent_name=row["agent_name"],
+            status=row["status"],
+            quote_inr=row["quote_inr"],
+            created_at=row["created_at"],
+        )
+
+    @staticmethod
+    def _next_short_code(conn: sqlite3.Connection) -> str:
+        row = conn.execute("SELECT value FROM runtime_meta WHERE key = 'short_code_seq'").fetchone()
+        seq = int(row["value"]) + 1 if row else 1
+        conn.execute(
+            """
+            INSERT INTO runtime_meta (key, value) VALUES ('short_code_seq', ?)
+            ON CONFLICT(key) DO UPDATE SET value = excluded.value
+            """,
+            (str(seq),),
+        )
+        # Human-friendly codes: A1..A99, B1..B99, ...
+        letter_idx = (seq - 1) // 99
+        num = ((seq - 1) % 99) + 1
+        letter = chr(ord("A") + (letter_idx % 26))
+        return f"{letter}{num}"
 
     def set_meta(self, key: str, value: str) -> None:
         """Persist a key/value pair in runtime_meta."""
@@ -238,12 +293,13 @@ class RuntimeStore:
                 )
                 conn.execute(
                     """
-                    INSERT INTO shops (slug, spec_json, rules_source, rules_path, wellknown_status, wellknown_id, updated_at)
-                    VALUES (?, ?, ?, ?, ?, ?, ?)
+                    INSERT INTO shops (slug, spec_json, rules_source, rules_path, owner_whatsapp, wellknown_status, wellknown_id, updated_at)
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                     ON CONFLICT(slug) DO UPDATE SET
                         spec_json = excluded.spec_json,
                         rules_source = excluded.rules_source,
                         rules_path = excluded.rules_path,
+                        owner_whatsapp = excluded.owner_whatsapp,
                         wellknown_status = excluded.wellknown_status,
                         wellknown_id = excluded.wellknown_id,
                         updated_at = excluded.updated_at
@@ -253,6 +309,7 @@ class RuntimeStore:
                         spec.model_dump_json(),
                         rules_source,
                         str(active_path),
+                        spec.owner_whatsapp,
                         wk_status,
                         wk_id,
                         now_iso,
@@ -299,11 +356,13 @@ class RuntimeStore:
             row = conn.execute("SELECT * FROM shops WHERE slug = ?", (slug,)).fetchone()
             if not row:
                 return None
+            keys = set(row.keys())
             return {
                 "slug": row["slug"],
                 "spec": ShopSpec.model_validate_json(row["spec_json"]),
                 "rules_source": row["rules_source"],
                 "rules_path": row["rules_path"],
+                "owner_whatsapp": row["owner_whatsapp"] if "owner_whatsapp" in keys else None,
                 "wellknown_status": row["wellknown_status"],
                 "wellknown_id": row["wellknown_id"],
                 "updated_at": row["updated_at"],
@@ -315,17 +374,21 @@ class RuntimeStore:
         conn = self._connect()
         try:
             rows = conn.execute("SELECT * FROM shops ORDER BY slug").fetchall()
-            return [
-                {
-                    "slug": r["slug"],
-                    "spec": ShopSpec.model_validate_json(r["spec_json"]),
-                    "rules_path": r["rules_path"],
-                    "wellknown_status": r["wellknown_status"],
-                    "wellknown_id": r["wellknown_id"],
-                    "updated_at": r["updated_at"],
-                }
-                for r in rows
-            ]
+            out: list[dict[str, Any]] = []
+            for r in rows:
+                keys = set(r.keys())
+                out.append(
+                    {
+                        "slug": r["slug"],
+                        "spec": ShopSpec.model_validate_json(r["spec_json"]),
+                        "rules_path": r["rules_path"],
+                        "owner_whatsapp": r["owner_whatsapp"] if "owner_whatsapp" in keys else None,
+                        "wellknown_status": r["wellknown_status"],
+                        "wellknown_id": r["wellknown_id"],
+                        "updated_at": r["updated_at"],
+                    }
+                )
+            return out
         finally:
             conn.close()
 
@@ -361,14 +424,20 @@ class RuntimeStore:
         channel: str,
         agent_name: str | None,
         quote_inr: int,
+        customer_phone: str | None = None,
+        hold_ttl_seconds: int | None = None,
     ) -> tuple[Booking | None, str]:
         """Atomically acquire a chair hold via SQLite BEGIN IMMEDIATE and create a pending booking."""
         start_dt = parse_iso_ist(start_iso)
         end_dt = start_dt + timedelta(minutes=duration_min)
         start_norm = start_dt.isoformat()
         end_norm = end_dt.isoformat()
-        created_at = now_ist().isoformat()
+        now_dt = now_ist()
+        created_at = now_dt.isoformat()
+        ttl_s = hold_ttl_seconds if hold_ttl_seconds is not None else get_settings().booking_hold_ttl_seconds
+        expires_at = (now_dt + timedelta(seconds=max(5, int(ttl_s)))).isoformat()
         booking_id = f"bk_{uuid.uuid4().hex[:10]}"
+        clean_phone = (customer_phone or "").strip() or None
 
         for attempt in range(5):
             with self._lock:
@@ -394,13 +463,14 @@ class RuntimeStore:
                     while chair_idx in used_chairs:
                         chair_idx += 1
 
+                    short_code = self._next_short_code(conn)
                     conn.execute(
                         """
                         INSERT INTO bookings (
                             id, shop_slug, service_id, variant, start, end_iso,
-                            customer_name, customer_note, channel, agent_name,
-                            status, quote_inr, created_at
-                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
+                            customer_name, customer_phone, customer_note, short_code, expires_at,
+                            channel, agent_name, status, quote_inr, created_at
+                        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'pending', ?, ?)
                         """,
                         (
                             booking_id,
@@ -410,7 +480,10 @@ class RuntimeStore:
                             start_norm,
                             end_norm,
                             customer_name,
+                            clean_phone,
                             customer_note,
+                            short_code,
+                            expires_at,
                             channel,
                             agent_name,
                             quote_inr,
@@ -420,8 +493,8 @@ class RuntimeStore:
                     conn.execute(
                         """
                         INSERT INTO slot_holds (
-                            booking_id, shop_slug, start_iso, end_iso, chair_idx, status, created_at
-                        ) VALUES (?, ?, ?, ?, ?, 'pending', ?)
+                            booking_id, shop_slug, start_iso, end_iso, chair_idx, status, expires_at, created_at
+                        ) VALUES (?, ?, ?, ?, ?, 'pending', ?, ?)
                         """,
                         (
                             booking_id,
@@ -429,6 +502,7 @@ class RuntimeStore:
                             start_norm,
                             end_norm,
                             chair_idx,
+                            expires_at,
                             created_at,
                         ),
                     )
@@ -440,7 +514,10 @@ class RuntimeStore:
                         variant=variant,
                         start=start_norm,
                         customer_name=customer_name,
+                        customer_phone=clean_phone,
                         customer_note=customer_note,
+                        short_code=short_code,
+                        expires_at=expires_at,
                         channel="web" if channel == "web" else "agent",
                         agent_name=agent_name,
                         status="pending",
@@ -471,48 +548,92 @@ class RuntimeStore:
     def get_booking(self, booking_id: str) -> Booking | None:
         conn = self._connect()
         try:
-            row = conn.execute("SELECT * FROM bookings WHERE id = ?", (booking_id,)).fetchone()
-            if not row:
-                return None
-            return Booking(
-                id=row["id"],
-                shop_slug=row["shop_slug"],
-                service_id=row["service_id"],
-                variant=row["variant"],
-                start=row["start"],
-                customer_name=row["customer_name"],
-                customer_note=row["customer_note"],
-                channel=row["channel"],
-                agent_name=row["agent_name"],
-                status=row["status"],
-                quote_inr=row["quote_inr"],
-                created_at=row["created_at"],
-            )
+            row = conn.execute(
+                "SELECT * FROM bookings WHERE id = ? OR UPPER(short_code) = UPPER(?)",
+                (booking_id, booking_id),
+            ).fetchone()
+            return self._row_to_booking(row) if row else None
         finally:
             conn.close()
 
+    def get_booking_by_short_code(self, short_code: str, shop_slug: str | None = None) -> Booking | None:
+        conn = self._connect()
+        try:
+            if shop_slug:
+                row = conn.execute(
+                    "SELECT * FROM bookings WHERE UPPER(short_code) = UPPER(?) AND shop_slug = ?",
+                    (short_code.strip(), shop_slug),
+                ).fetchone()
+            else:
+                row = conn.execute(
+                    "SELECT * FROM bookings WHERE UPPER(short_code) = UPPER(?) ORDER BY created_at DESC LIMIT 1",
+                    (short_code.strip(),),
+                ).fetchone()
+            return self._row_to_booking(row) if row else None
+        finally:
+            conn.close()
+
+    def expire_stale_bookings(self, now_iso: str | None = None) -> list[Booking]:
+        """Mark expired pending bookings as 'expired' and release their chair holds."""
+        cutoff = parse_iso_ist(now_iso) if now_iso else now_ist()
+        expired: list[Booking] = []
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                rows = conn.execute(
+                    "SELECT * FROM bookings WHERE status = 'pending' AND expires_at IS NOT NULL",
+                ).fetchall()
+                to_expire: list[str] = []
+                for row in rows:
+                    try:
+                        if parse_iso_ist(row["expires_at"]) <= cutoff:
+                            to_expire.append(str(row["id"]))
+                    except ValueError:
+                        continue
+                for bid in to_expire:
+                    conn.execute("UPDATE bookings SET status = 'expired' WHERE id = ?", (bid,))
+                    conn.execute("UPDATE slot_holds SET status = 'released' WHERE booking_id = ?", (bid,))
+                conn.execute("COMMIT")
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+            finally:
+                conn.close()
+
+        for bid in to_expire:
+            b = self.get_booking(bid)
+            if b is not None:
+                expired.append(b)
+        return expired
+
     def decide_booking(self, booking_id: str, decision: str) -> Booking | None:
-        """Confirm or decline a pending booking and update/release its slot hold."""
+        """Confirm or decline a pending booking (by id or short code) and update/release its hold."""
         if decision not in ("confirm", "decline"):
             raise ValueError(f"Invalid decision: {decision}")
         new_status = "confirmed" if decision == "confirm" else "declined"
         hold_status = "confirmed" if decision == "confirm" else "released"
+        resolved_id: str | None = None
 
         with self._lock:
             conn = self._connect()
             try:
                 conn.execute("BEGIN IMMEDIATE")
-                row = conn.execute("SELECT * FROM bookings WHERE id = ?", (booking_id,)).fetchone()
+                row = conn.execute(
+                    "SELECT * FROM bookings WHERE id = ? OR UPPER(short_code) = UPPER(?)",
+                    (booking_id, booking_id),
+                ).fetchone()
                 if not row:
                     conn.execute("ROLLBACK")
                     return None
+                resolved_id = str(row["id"])
                 conn.execute(
                     "UPDATE bookings SET status = ? WHERE id = ?",
-                    (new_status, booking_id),
+                    (new_status, resolved_id),
                 )
                 conn.execute(
                     "UPDATE slot_holds SET status = ? WHERE booking_id = ?",
-                    (hold_status, booking_id),
+                    (hold_status, resolved_id),
                 )
                 conn.execute("COMMIT")
             except Exception:
@@ -521,7 +642,7 @@ class RuntimeStore:
             finally:
                 conn.close()
 
-        return self.get_booking(booking_id)
+        return self.get_booking(resolved_id) if resolved_id else None
 
     def list_bookings(self, shop_slug: str | None = None, status: str | None = None) -> list[Booking]:
         conn = self._connect()
@@ -539,25 +660,26 @@ class RuntimeStore:
                 f"SELECT * FROM bookings {where} ORDER BY created_at DESC",
                 tuple(params),
             ).fetchall()
-            return [
-                Booking(
-                    id=r["id"],
-                    shop_slug=r["shop_slug"],
-                    service_id=r["service_id"],
-                    variant=r["variant"],
-                    start=r["start"],
-                    customer_name=r["customer_name"],
-                    customer_note=r["customer_note"],
-                    channel=r["channel"],
-                    agent_name=r["agent_name"],
-                    status=r["status"],
-                    quote_inr=r["quote_inr"],
-                    created_at=r["created_at"],
-                )
-                for r in rows
-            ]
+            return [self._row_to_booking(r) for r in rows]
         finally:
             conn.close()
+
+    def reset_all_bookings(self) -> int:
+        """Delete all bookings, slot holds, and reset short_code_seq (used by reset_demo)."""
+        with self._lock:
+            conn = self._connect()
+            try:
+                conn.execute("BEGIN IMMEDIATE")
+                cur = conn.execute("DELETE FROM bookings")
+                conn.execute("DELETE FROM slot_holds")
+                conn.execute("DELETE FROM runtime_meta WHERE key = 'short_code_seq'")
+                conn.execute("COMMIT")
+                return int(cur.rowcount or 0)
+            except Exception:
+                conn.execute("ROLLBACK")
+                raise
+            finally:
+                conn.close()
 
     def reset_shop_bookings(self, slug: str) -> int:
         """Delete all bookings and slot holds for a shop (used by demo reset)."""

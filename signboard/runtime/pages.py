@@ -83,8 +83,21 @@ def build_json_ld(spec: ShopSpec, base_url: str) -> dict[str, Any]:
     }
     if spec.phone_display:
         data["telephone"] = spec.phone_display
+    if spec.approved_by_owner_on:
+        data["dateModified"] = spec.approved_by_owner_on
+    extra_props: list[dict[str, Any]] = []
+    summary = spec.checked_summary()
+    if summary:
+        extra_props.append({"@type": "PropertyValue", "name": "signboardReadback", "value": summary})
+    if spec.approved_by_owner_on:
+        extra_props.append({"@type": "PropertyValue", "name": "approvedByOwnerOn", "value": spec.approved_by_owner_on})
+    extra_props.append({"@type": "PropertyValue", "name": "ownerTrustLabel", "value": spec.display_trust_label()})
+    if extra_props:
+        data["additionalProperty"] = extra_props
     if spec.is_demo:
-        data["description"] = f"{DEMO_NOTICE_PREFIX}{spec.name} is a fictional demo shop."
+        data["description"] = f"{DEMO_NOTICE_PREFIX}{spec.name} is a fictional demo shop ({spec.display_trust_label()})."
+    elif summary:
+        data["description"] = f"{spec.name} — {summary}."
     return data
 
 
@@ -100,12 +113,17 @@ def render_booking_page(
     json_ld_str = json.dumps(build_json_ld(spec, base_url), indent=2, ensure_ascii=False)
     closed_str = _format_closed_days(spec.hours.closed_days)
 
+    summary_text = spec.checked_summary()
+    trust_label = spec.display_trust_label()
     if wellknown_status:
         badge_html = (
-            f'<span class="badge">Listed on Wellknown ({html.escape(wellknown_status)})</span>'
+            f'<span class="badge">{html.escape(trust_label)}</span>'
+            f'<span class="badge badge-muted">Listed on Wellknown ({html.escape(wellknown_status)})</span>'
         )
     else:
-        badge_html = '<span class="badge badge-muted">Bookable by AI assistants</span>'
+        badge_html = f'<span class="badge">{html.escape(summary_text or trust_label)}</span>'
+        if summary_text and trust_label not in summary_text:
+            badge_html += f' <span class="badge badge-muted">{html.escape(trust_label)}</span>'
 
     categories: list[str] = []
     grouped_rows: dict[str, list[str]] = {}
@@ -1019,6 +1037,9 @@ def render_booking_page(
             <label for="customer_name">Your name</label>
             <input id="customer_name" name="customer_name" type="text" required placeholder="e.g. Rohan" />
 
+            <label for="customer_phone">WhatsApp number (optional — for confirmed/expired updates)</label>
+            <input id="customer_phone" name="customer_phone" type="tel" placeholder="e.g. +91 98450 12345" />
+
             <label for="note">Notes (optional)</label>
             <textarea id="note" name="note" rows="2" placeholder="Any preference..."></textarea>
 
@@ -1202,14 +1223,18 @@ def render_llms_txt(spec: ShopSpec, base_url: str) -> str:
     lines.extend(
         [
             f"Location: {loc}" if loc else f"Shop: {spec.name}",
+            f"Category: {spec.category_type}",
             f"Hours: {spec.hours.open} to {spec.hours.close} IST",
             f"Closed: {closed_str}",
             f"Chairs: {spec.chairs}",
             f"Currency: {spec.currency}",
-            "",
-            "## Services",
+            f"Owner status: {spec.display_trust_label()}",
         ]
     )
+    summary_text = spec.checked_summary()
+    if summary_text:
+        lines.append(f"Checked: {summary_text}")
+    lines.extend(["", "## Services"])
     for svc in spec.services:
         if svc.variants:
             for var in svc.variants:
@@ -1241,10 +1266,12 @@ def build_shop_agent_card(spec: ShopSpec, base_url: str) -> dict[str, Any]:
     """Build A2A AgentCard JSON matching Wellknown's current schema."""
     loc = ", ".join(p for p in [spec.area, spec.city] if p)
     sample_service = spec.services[0].name if spec.services else "Haircut"
+    summary_text = spec.checked_summary()
     base_desc = (
         f"Booking and live pricing agent for {spec.name}"
         + (f" in {loc}" if loc else "")
         + f". Open {spec.hours.open}-{spec.hours.close} IST."
+        + (f" {summary_text}." if summary_text else "")
     )
     description = f"{DEMO_NOTICE_PREFIX}{base_desc}" if spec.is_demo else base_desc
     return {
@@ -1254,6 +1281,14 @@ def build_shop_agent_card(spec: ShopSpec, base_url: str) -> dict[str, Any]:
         "version": f"0.1.{spec.spec_version}",
         "protocolVersion": "0.3.0",
         "documentationUrl": f"{base_url}/s/{spec.slug}/llms.txt",
+        "signboardProvenance": {
+            "approvedByOwnerOn": spec.approved_by_owner_on,
+            "checkedCount": spec.checked_count,
+            "checkedTotal": spec.checked_total,
+            "checkedSummary": summary_text,
+            "verificationLabel": spec.display_trust_label(),
+            "isDemo": spec.is_demo,
+        },
         "provider": {
             "organization": spec.name,
             "url": f"{base_url}/s/{spec.slug}",
@@ -1348,7 +1383,13 @@ def build_directory_agent_card(specs: list[ShopSpec], base_url: str) -> dict[str
             {
                 "slug": s.slug,
                 "name": s.name,
+                "area": s.area,
+                "city": s.city,
+                "category_type": s.category_type,
                 "is_demo": s.is_demo,
+                "approved_by_owner_on": s.approved_by_owner_on,
+                "checked_summary": s.checked_summary(),
+                "verification_label": s.display_trust_label(),
                 "url": f"{base_url}/s/{s.slug}",
                 "mcp_url": f"{base_url}/s/{s.slug}/mcp",
                 "agent_card_url": f"{base_url}/s/{s.slug}/.well-known/agent-card.json",

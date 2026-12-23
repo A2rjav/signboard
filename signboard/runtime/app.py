@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any
 
@@ -14,7 +16,7 @@ from signboard.config import FAVICON_SVG, get_settings
 from signboard.models import ShopSpec
 from signboard.rules_gen import UnsafeRulesError, validate_rules_ast
 from signboard.runtime import notify, rules_worker
-from signboard.runtime.mcp_server import handle_mcp_request
+from signboard.runtime.mcp_server import handle_mcp_request, handle_root_mcp_request
 from signboard.runtime.pages import (
     build_directory_agent_card,
     build_shop_agent_card,
@@ -68,8 +70,37 @@ def create_runtime_app(
     shops_dir: Path | None = None,
 ) -> FastAPI:
     """Create a FastAPI shop runtime app backed by the given SQLite/shops paths."""
-    app = FastAPI(title="Signboard Shop Runtime", version="0.1.0")
     store = RuntimeStore(db_path=db_path, shops_dir=shops_dir)
+
+    @asynccontextmanager
+    async def lifespan(_app: FastAPI):
+        stop_event = asyncio.Event()
+
+        async def _expiry_loop() -> None:
+            while not stop_event.is_set():
+                try:
+                    expired = await asyncio.to_thread(store.expire_stale_bookings)
+                    for booking in expired:
+                        await asyncio.to_thread(notify.notify_booking_expired, booking)
+                except Exception:
+                    pass
+                try:
+                    await asyncio.wait_for(stop_event.wait(), timeout=2.0)
+                except asyncio.TimeoutError:
+                    pass
+
+        task = asyncio.create_task(_expiry_loop())
+        try:
+            yield
+        finally:
+            stop_event.set()
+            task.cancel()
+            try:
+                await task
+            except asyncio.CancelledError:
+                pass
+
+    app = FastAPI(title="Signboard Shop Runtime", version="2.0.0", lifespan=lifespan)
     app.state.store = store
 
     @app.get("/health")
@@ -113,6 +144,7 @@ def create_runtime_app(
         service_choice: str = Form(...),
         start: str = Form(...),
         customer_name: str = Form(...),
+        customer_phone: str = Form(""),
         note: str = Form(""),
     ) -> HTMLResponse:
         shop = store.get_shop(slug)
@@ -186,6 +218,7 @@ def create_runtime_app(
             duration_min=svc.duration_min,
             capacity_chairs=cap,
             customer_name=customer_name.strip() or "Guest",
+            customer_phone=customer_phone.strip() or None,
             customer_note=note[:2000],
             channel="web",
             agent_name=None,
@@ -196,8 +229,9 @@ def create_runtime_app(
             is_err = True
         else:
             notify.notify_booking_requested(booking)
+            code_label = booking.short_code or booking.id
             feedback = (
-                f"Booking request {booking.id} submitted (₹{booking.quote_inr}). "
+                f"Booking request {code_label} ({booking.id}) submitted (₹{booking.quote_inr}). "
                 "Pending owner approval."
             )
             is_err = False
@@ -225,6 +259,28 @@ def create_runtime_app(
             raise HTTPException(status_code=404, detail=f"Shop '{slug}' not found")
         return JSONResponse(build_shop_agent_card(shop["spec"], _base_url(request)))
 
+    @app.get("/mcp")
+    def root_mcp_get_not_allowed() -> Response:
+        return Response(status_code=405, headers={"Allow": "POST"})
+
+    @app.post("/mcp")
+    async def root_mcp_post(request: Request) -> Response:
+        try:
+            payload = await request.json()
+        except Exception:
+            return JSONResponse(
+                {
+                    "jsonrpc": "2.0",
+                    "id": None,
+                    "error": {"code": -32700, "message": "Parse error"},
+                },
+                status_code=400,
+            )
+        status_code, body = await asyncio.to_thread(handle_root_mcp_request, store, payload)
+        if body is None:
+            return Response(status_code=status_code)
+        return JSONResponse(body, status_code=status_code)
+
     @app.get("/s/{slug}/mcp")
     def mcp_get_not_allowed(slug: str) -> Response:
         return Response(status_code=405, headers={"Allow": "POST"})
@@ -242,7 +298,7 @@ def create_runtime_app(
                 },
                 status_code=400,
             )
-        status_code, body = handle_mcp_request(store, slug, payload)
+        status_code, body = await asyncio.to_thread(handle_mcp_request, store, slug, payload)
         if body is None:
             return Response(status_code=status_code)
         return JSONResponse(body, status_code=status_code)

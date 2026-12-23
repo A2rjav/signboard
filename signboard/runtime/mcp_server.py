@@ -6,7 +6,7 @@ import json
 from datetime import datetime, timedelta
 from typing import Any
 
-from signboard.models import ShopSpec
+from signboard.models import Service, ShopSpec
 from signboard.runtime import notify, rules_worker
 from signboard.runtime.pages import DEMO_NOTICE_PREFIX
 from signboard.runtime.store import IST, RuntimeStore, now_ist, parse_iso_ist
@@ -66,6 +66,7 @@ TOOLS_SPEC: list[dict[str, Any]] = [
                 "variant": {"type": ["string", "null"], "description": "Optional variant name."},
                 "start": {"type": "string", "description": "ISO-8601 start datetime in IST."},
                 "customer_name": {"type": "string", "description": "Customer name."},
+                "customer_phone": {"type": ["string", "null"], "description": "Optional customer WhatsApp phone number (receives confirmed/expired updates if allowlisted)."},
                 "note": {"type": ["string", "null"], "description": "Optional note for the shop owner."},
                 "agent_name": {"type": ["string", "null"], "description": "Optional name of the calling AI assistant."},
             },
@@ -75,17 +76,222 @@ TOOLS_SPEC: list[dict[str, Any]] = [
     },
     {
         "name": "get_booking_status",
-        "description": "Check the current status of a booking by booking_id.",
+        "description": "Check the current status of a booking by booking_id or short_code (e.g. A1).",
         "inputSchema": {
             "type": "object",
             "properties": {
-                "booking_id": {"type": "string", "description": "Booking ID returned by request_booking."},
+                "booking_id": {"type": "string", "description": "Booking ID or short code (e.g. A1) returned by request_booking."},
             },
             "required": ["booking_id"],
             "additionalProperties": False,
         },
     },
 ]
+
+
+FIND_SHOPS_TOOL: dict[str, Any] = {
+    "name": "find_shops",
+    "description": (
+        "Search all shops on this Signboard connector by area, service, max_price (INR), and optional "
+        "appointment datetime (when). Evaluates each shop's real rules (including evening surcharges and closed days) "
+        "and returns both matching_shops and skipped_shops with reasons."
+    ),
+    "inputSchema": {
+        "type": "object",
+        "properties": {
+            "area": {"type": ["string", "null"], "description": "Optional area or city filter (e.g. 'Indiranagar')."},
+            "service": {"type": ["string", "null"], "description": "Optional service keyword (e.g. 'haircut', 'facial', 'maths')."},
+            "max_price": {"type": ["integer", "null"], "description": "Optional maximum price in INR (checked against the quoted price at 'when')."},
+            "when": {"type": ["string", "null"], "description": "Optional ISO-8601 datetime in IST (e.g. '2026-12-26T18:00:00+05:30')."},
+        },
+        "additionalProperties": False,
+    },
+}
+
+
+def _build_root_tools_spec() -> list[dict[str, Any]]:
+    """Build unified /mcp tool list: find_shops + per-shop tools accepting shop_slug."""
+    root_tools: list[dict[str, Any]] = [FIND_SHOPS_TOOL]
+    for tool in TOOLS_SPEC:
+        schema = json.loads(json.dumps(tool["inputSchema"]))
+        props = schema.setdefault("properties", {})
+        props["shop_slug"] = {
+            "type": "string",
+            "description": "Target shop slug (from find_shops).",
+        }
+        req = list(schema.get("required") or [])
+        if "shop_slug" not in req:
+            req.insert(0, "shop_slug")
+        schema["required"] = req
+        root_tools.append(
+            {
+                "name": tool["name"],
+                "description": f"{tool['description']} Requires shop_slug on the unified /mcp connector.",
+                "inputSchema": schema,
+            }
+        )
+    return root_tools
+
+
+ROOT_TOOLS_SPEC: list[dict[str, Any]] = _build_root_tools_spec()
+
+
+def _match_service_for_search(spec: ShopSpec, service_query: str) -> tuple[Service, str | None] | None:
+    """Return the best matching (service, variant_name) for a search query like 'haircut' or 'men's haircut'."""
+    q = service_query.strip().lower()
+    if not q:
+        return (spec.services[0], spec.services[0].variants[0].name if spec.services[0].variants else None) if spec.services else None
+
+    import re
+
+    q_words = set(re.findall(r"[a-z]+", q))
+    prefs = {
+        "gents": {"men", "mens", "man", "gents", "male"},
+        "ladies": {"women", "womens", "ladies", "female"},
+        "short": {"short"},
+        "long": {"long"},
+    }
+    best: tuple[float, Service, str | None] | None = None
+    for svc in spec.services:
+        name_l = svc.name.lower()
+        hay = f"{svc.name} {svc.id} {svc.category}".lower()
+        hay_words = set(re.findall(r"[a-z]+", hay))
+        if q in hay:
+            score = 5.0
+        else:
+            overlap = len(q_words & hay_words)
+            if not overlap:
+                continue
+            score = float(overlap)
+        # Prefer non-kids haircut if customer did not say kids
+        if "kid" in name_l and "kid" not in q_words and "child" not in q_words:
+            score -= 0.8
+        # Prefer single haircut over combo unless combo requested
+        if "combo" in name_l and "combo" not in q_words and "+" not in q:
+            score -= 0.4
+        variant: str | None = None
+        if svc.variants:
+            for v in svc.variants:
+                aliases = prefs.get(v.name.lower(), {v.name.lower()})
+                if q_words & aliases:
+                    variant = v.name
+                    score += 1.0
+                    break
+            variant = variant or svc.variants[0].name
+        if best is None or score > best[0]:
+            best = (score, svc, variant)
+    if best is None:
+        return None
+    return best[1], best[2]
+
+
+def _execute_find_shops(store: RuntimeStore, args: dict[str, Any]) -> dict[str, Any]:
+    area = str(args.get("area") or "").strip()
+    service_query = str(args.get("service") or "").strip()
+    raw_max_price = args.get("max_price")
+    max_price = int(raw_max_price) if raw_max_price is not None and str(raw_max_price).strip() != "" else None
+    when_raw = str(args.get("when") or "").strip() or None
+
+    when_dt: datetime | None = None
+    if when_raw:
+        try:
+            when_dt = parse_iso_ist(when_raw)
+        except ValueError:
+            return {"ok": False, "error": f"Invalid 'when' datetime '{when_raw}'", "matching_shops": [], "skipped_shops": []}
+
+    matching: list[dict[str, Any]] = []
+    skipped: list[dict[str, Any]] = []
+
+    for shop in store.list_shops():
+        spec: ShopSpec = shop["spec"]
+        rules_path = shop["rules_path"]
+        loc = ", ".join(p for p in [spec.area, spec.city] if p)
+
+        if area:
+            loc_l = f"{spec.area} {spec.city}".lower()
+            if area.lower() not in loc_l:
+                skipped.append({"slug": spec.slug, "name": spec.name, "reason": f"Outside area '{area}' (located in {loc})."})
+                continue
+
+        matched_svc = _match_service_for_search(spec, service_query) if service_query else (
+            (spec.services[0], spec.services[0].variants[0].name if spec.services[0].variants else None)
+            if spec.services else None
+        )
+        if matched_svc is None:
+            skipped.append({"slug": spec.slug, "name": spec.name, "reason": f"Does not offer '{service_query}'."})
+            continue
+
+        svc, variant = matched_svc
+        check_iso = when_dt.isoformat() if when_dt else _default_open_start_iso(spec)
+
+        if when_dt is not None:
+            open_res = rules_worker.is_open(rules_path, check_iso, svc.duration_min)
+            if not open_res.get("ok"):
+                skipped.append(
+                    {
+                        "slug": spec.slug,
+                        "name": spec.name,
+                        "reason": open_res.get("reason") or "Closed at requested time.",
+                    }
+                )
+                continue
+
+        quote_res = rules_worker.quote(rules_path, svc.id, variant, check_iso, [])
+        if not quote_res.get("ok") or quote_res.get("price_inr") is None:
+            skipped.append(
+                {
+                    "slug": spec.slug,
+                    "name": spec.name,
+                    "reason": quote_res.get("reason") or "Could not quote service at requested time.",
+                }
+            )
+            continue
+
+        price = int(quote_res["price_inr"])
+        if max_price is not None and price > max_price:
+            breakdown = "; ".join(quote_res.get("breakdown") or [])
+            skipped.append(
+                {
+                    "slug": spec.slug,
+                    "name": spec.name,
+                    "quoted_price_inr": price,
+                    "breakdown": quote_res.get("breakdown") or [],
+                    "reason": (
+                        f"{svc.name}" + (f" ({variant})" if variant else "")
+                        + f" quoted ₹{price} (exceeds max_price ₹{max_price})"
+                        + (f": {breakdown}" if breakdown else "")
+                    ),
+                }
+            )
+            continue
+
+        matching.append(
+            {
+                "slug": spec.slug,
+                "name": spec.name,
+                "area": spec.area,
+                "city": spec.city,
+                "category_type": spec.category_type,
+                "service_id": svc.id,
+                "service_name": svc.name,
+                "variant": variant,
+                "quoted_price_inr": price,
+                "breakdown": quote_res.get("breakdown") or [],
+                "checked_summary": spec.checked_summary(),
+                "approved_by_owner_on": spec.approved_by_owner_on,
+                "verification_label": spec.display_trust_label(),
+                "is_demo": spec.is_demo,
+                "owner_rules_text": spec.owner_rules_text,
+            }
+        )
+
+    matching.sort(key=lambda s: int(s["quoted_price_inr"]))
+    return {
+        "ok": True,
+        "query": {"area": area or None, "service": service_query or None, "max_price": max_price, "when": when_dt.isoformat() if when_dt else None},
+        "matching_shops": matching,
+        "skipped_shops": skipped,
+    }
 
 
 def _default_open_start_iso(spec: ShopSpec) -> str:
@@ -130,9 +336,13 @@ def _execute_tool(
             "shop_name": spec.name,
             "area": spec.area,
             "city": spec.city,
+            "category_type": spec.category_type,
             "currency": spec.currency,
             "chairs": spec.chairs,
             "hours": spec.hours.model_dump(),
+            "approved_by_owner_on": spec.approved_by_owner_on,
+            "checked_summary": spec.checked_summary(),
+            "verification_label": spec.display_trust_label(),
             "services": [s.model_dump() for s in spec.services],
         }
 
@@ -178,7 +388,12 @@ def _execute_tool(
                 "breakdown": res.get("breakdown", []),
                 "reason": res.get("reason") or "Unable to quote service",
             }
-        return res
+        return {
+            **res,
+            "approved_by_owner_on": spec.approved_by_owner_on,
+            "checked_summary": spec.checked_summary(),
+            "verification_label": spec.display_trust_label(),
+        }
 
     if tool_name == "check_slots":
         service_id = str(args.get("service_id") or "").strip()
@@ -253,6 +468,7 @@ def _execute_tool(
             variant = str(variant).strip() or None
         start_raw = str(args.get("start") or "").strip()
         customer_name = str(args.get("customer_name") or "").strip()
+        customer_phone = str(args.get("customer_phone") or "").strip() or None
         note = str(args.get("note") or "")[:MAX_NOTE_LEN]
         agent_name = args.get("agent_name")
         if agent_name is not None:
@@ -296,6 +512,7 @@ def _execute_tool(
             duration_min=svc.duration_min,
             capacity_chairs=cap,
             customer_name=customer_name,
+            customer_phone=customer_phone,
             customer_note=note,
             channel="agent",
             agent_name=agent_name,
@@ -310,10 +527,15 @@ def _execute_tool(
         notify.notify_booking_requested(booking)
         return {
             "booking_id": booking.id,
+            "short_code": booking.short_code,
+            "expires_at": booking.expires_at,
             "status": "pending_owner_approval",
             "quote_inr": booking.quote_inr,
             "start": booking.start,
-            "message": "Booking request created and sent to the shop owner for approval.",
+            "approved_by_owner_on": spec.approved_by_owner_on,
+            "checked_summary": spec.checked_summary(),
+            "verification_label": spec.display_trust_label(),
+            "message": f"Booking request {booking.short_code or booking.id} created and sent to the shop owner for approval.",
         }
 
     if tool_name == "get_booking_status":
@@ -323,6 +545,8 @@ def _execute_tool(
             return {"status": "not_found", "message": f"Booking '{booking_id}' not found"}
         return {
             "booking_id": booking.id,
+            "short_code": booking.short_code,
+            "expires_at": booking.expires_at,
             "status": booking.status,
             "service_id": booking.service_id,
             "variant": booking.variant,
@@ -447,6 +671,110 @@ def handle_mcp_request(
                             "text": json.dumps(err_payload, ensure_ascii=False),
                         }
                     ],
+                    "isError": True,
+                },
+            }
+
+    return 200, {
+        "jsonrpc": "2.0",
+        "id": req_id,
+        "error": {"code": -32601, "message": f"Method not found: {method}"},
+    }
+
+
+def handle_root_mcp_request(
+    store: RuntimeStore,
+    payload: dict[str, Any],
+) -> tuple[int, dict[str, Any] | None]:
+    """Handle unified root /mcp JSON-RPC 2.0 request (find_shops + per-shop tools via shop_slug)."""
+    if not isinstance(payload, dict) or payload.get("jsonrpc") != "2.0":
+        return 400, {
+            "jsonrpc": "2.0",
+            "id": payload.get("id") if isinstance(payload, dict) else None,
+            "error": {"code": -32600, "message": "Invalid JSON-RPC 2.0 request"},
+        }
+
+    req_id = payload.get("id")
+    method = payload.get("method")
+    params = payload.get("params") or {}
+
+    if not isinstance(method, str):
+        return 400, {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "error": {"code": -32600, "message": "Missing method"},
+        }
+
+    if req_id is None:
+        return 202, None
+
+    if method == "initialize":
+        return 200, {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "protocolVersion": MCP_PROTOCOL_VERSION,
+                "capabilities": {"tools": {"listChanged": False}},
+                "serverInfo": {"name": "signboard-connector", "version": "2.0.0"},
+                "instructions": (
+                    "Unified Signboard MCP connector. Start with find_shops(area, service, max_price, when) "
+                    "to compare checked local shops (including evening rules and closed days), then call "
+                    "list_services, get_price, check_slots, request_booking, or get_booking_status with shop_slug."
+                ),
+            },
+        }
+
+    if method == "ping":
+        return 200, {"jsonrpc": "2.0", "id": req_id, "result": {}}
+
+    if method == "tools/list":
+        return 200, {
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {"tools": ROOT_TOOLS_SPEC},
+        }
+
+    if method == "tools/call":
+        tool_name = params.get("name")
+        arguments = params.get("arguments") or {}
+        if not isinstance(tool_name, str) or not isinstance(arguments, dict):
+            return 200, {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32602, "message": "Invalid tools/call parameters"},
+            }
+        known = {t["name"] for t in ROOT_TOOLS_SPEC}
+        if tool_name not in known:
+            return 200, {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "error": {"code": -32601, "message": f"Unknown tool: {tool_name}"},
+            }
+        try:
+            if tool_name == "find_shops":
+                result = _execute_find_shops(store, arguments)
+            else:
+                slug = str(arguments.get("shop_slug") or "").strip()
+                if not slug:
+                    result = {"ok": False, "error": "shop_slug is required on the unified /mcp connector."}
+                else:
+                    sub_args = {k: v for k, v in arguments.items() if k != "shop_slug"}
+                    result = _execute_tool(store, slug, tool_name, sub_args)
+            return 200, {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False)}],
+                    "isError": False,
+                },
+            }
+        except Exception as exc:
+            err_payload = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
+            return 200, {
+                "jsonrpc": "2.0",
+                "id": req_id,
+                "result": {
+                    "content": [{"type": "text", "text": json.dumps(err_payload, ensure_ascii=False)}],
                     "isError": True,
                 },
             }
