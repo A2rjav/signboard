@@ -117,7 +117,7 @@ def test_readback_outage_no_500_keeps_not_live_and_retry_recovers(
         if rb_state["fail"]:
             raise RuntimeError("503 UNAVAILABLE: model overloaded")
         q = ReadbackQuestion(id="q1", question="Haircut Gents?", service_id="haircut", variant="Gents", category="pricing")
-        ans = ReadbackAnswer(question_id="q1", answer="₹300", price_inr=300, available=True)
+        ans = ReadbackAnswer(question_id="q1", reason="Rs 300", total_price_inr=300, available=True)
         return readback.compare_readback_answers([q], [ans], [ans])
 
     hub_app = create_hub_app(
@@ -207,11 +207,11 @@ def test_readback_incremental_recheck_only_touched_questions(
     def fake_raw(questions: list[ReadbackQuestion], **kw: Any) -> list[ReadbackAnswer]:
         raw_calls.append([q.id for q in questions])
         return [
-            ReadbackAnswer(question_id="q1", answer="₹300", price_inr=300, available=True, source="raw"),
-            ReadbackAnswer(question_id="q2", answer="₹150", price_inr=150, available=True, source="raw"),
-            ReadbackAnswer(question_id="q3", answer="2 chairs", available=True, source="raw"),
+            ReadbackAnswer(question_id="q1", reason="Rs 300", total_price_inr=300, available=True, source="raw"),
+            ReadbackAnswer(question_id="q2", reason="Rs 150", total_price_inr=150, available=True, source="raw"),
+            ReadbackAnswer(question_id="q3", reason="Rs 200", total_price_inr=200, available=True, source="raw"),
         ][: len(questions)] if [q.id for q in questions] == ["q1", "q2", "q3"] else [
-            ReadbackAnswer(question_id=q.id, answer="₹300", price_inr=300, available=True, source="raw")
+            ReadbackAnswer(question_id=q.id, reason="Rs 300", total_price_inr=300, available=True, source="raw")
             for q in questions
         ]
 
@@ -219,12 +219,12 @@ def test_readback_incremental_recheck_only_touched_questions(
         pub_calls.append([q.id for q in questions])
         if len(pub_calls) == 1:
             return [
-                ReadbackAnswer(question_id="q1", answer="₹800", price_inr=800, available=True, source="published"),
-                ReadbackAnswer(question_id="q2", answer="₹150", price_inr=150, available=True, source="published"),
-                ReadbackAnswer(question_id="q3", answer="2 chairs", available=True, source="published"),
+                ReadbackAnswer(question_id="q1", reason="Rs 800", total_price_inr=800, available=True, source="published"),
+                ReadbackAnswer(question_id="q2", reason="Rs 150", total_price_inr=150, available=True, source="published"),
+                ReadbackAnswer(question_id="q3", reason="Rs 200", total_price_inr=200, available=True, source="published"),
             ]
         return [
-            ReadbackAnswer(question_id=q.id, answer="₹300", price_inr=300, available=True, source="published")
+            ReadbackAnswer(question_id=q.id, reason="Rs 300", total_price_inr=300, available=True, source="published")
             for q in questions
         ]
 
@@ -655,7 +655,7 @@ def test_typed_owner_rules_before_photo_preserved(
     def fake_rb(spec: ShopSpec, **kw: Any) -> Any:
         seen_raw_rules.append(kw.get("owner_rules_text", ""))
         q = ReadbackQuestion(id="q1", question="Haircut Gents?", service_id="haircut", variant="Gents", category="pricing")
-        ans = ReadbackAnswer(question_id="q1", answer="₹300", price_inr=300, available=True)
+        ans = ReadbackAnswer(question_id="q1", reason="Rs 300", total_price_inr=300, available=True)
         return readback.compare_readback_answers([q], [ans], [ans])
 
     hub_app = create_hub_app(
@@ -716,8 +716,8 @@ def test_disagreement_batching_4_items_and_under_1500_chars(
         ReadbackQuestion(id=f"q{i}", question=f"Price of service {i}? " + ("x" * 160), category="pricing")
         for i in range(1, 7)
     ]
-    raw_ans = [ReadbackAnswer(question_id=f"q{i}", answer="₹300 " + ("y" * 120), price_inr=300, available=True) for i in range(1, 7)]
-    pub_bad = [ReadbackAnswer(question_id=f"q{i}", answer="₹800 " + ("z" * 120), price_inr=800, available=True) for i in range(1, 7)]
+    raw_ans = [ReadbackAnswer(question_id=f"q{i}", reason="Rs 300 " + ("y" * 120), total_price_inr=300, available=True) for i in range(1, 7)]
+    pub_bad = [ReadbackAnswer(question_id=f"q{i}", reason="Rs 800 " + ("z" * 120), total_price_inr=800, available=True) for i in range(1, 7)]
     rep_6_bad = readback.compare_readback_answers(qs, raw_ans, pub_bad)
     rep_all_ok = readback.compare_readback_answers(qs, raw_ans, raw_ans)
 
@@ -812,27 +812,27 @@ def test_1_eq_abc_rejected_and_rule_answers_update_published_rule_not_price(
         ReadbackQuestion(id="q3", question="What is the last slot before closing at 20:00?", service_id="haircut", category="last_slot"),
     ]
     raw_ans = [
-        ReadbackAnswer(question_id="q1", answer="₹300", price_inr=300, available=True, source="raw"),
-        ReadbackAnswer(question_id="q2", answer="Not stated", price_inr=None, available=None, source="raw"),
-        ReadbackAnswer(question_id="q3", answer="Not stated", available=None, source="raw"),
+        ReadbackAnswer(question_id="q1", reason="Rs 300", total_price_inr=300, available=True, source="raw"),
+        ReadbackAnswer(question_id="q2", reason="Not stated", total_price_inr=None, available=None, source="raw"),
+        ReadbackAnswer(question_id="q3", reason="Not stated", available=None, source="raw"),
     ]
     pub_bad = [
-        ReadbackAnswer(question_id="q1", answer="₹800", price_inr=800, available=True, source="published"),
-        ReadbackAnswer(question_id="q2", answer="₹300", price_inr=300, available=True, source="published"),
-        ReadbackAnswer(question_id="q3", answer="Open until 20:00", available=True, source="published"),
+        ReadbackAnswer(question_id="q1", reason="Rs 800", total_price_inr=800, available=True, source="published"),
+        ReadbackAnswer(question_id="q2", reason="Rs 300", total_price_inr=300, available=True, source="published"),
+        ReadbackAnswer(question_id="q3", reason="Open until 20:00", available=True, source="published"),
     ]
     rep_bad = readback.compare_readback_answers(qs, raw_ans, pub_bad)
     rep_ok = readback.compare_readback_answers(
         qs,
         [
-            ReadbackAnswer(question_id="q1", answer="₹300", price_inr=300, available=True, source="raw"),
-            ReadbackAnswer(question_id="q2", answer="₹350", price_inr=350, available=True, source="raw"),
-            ReadbackAnswer(question_id="q3", answer="Open until 21:00", available=True, source="raw"),
+            ReadbackAnswer(question_id="q1", reason="Rs 300", total_price_inr=300, available=True, source="raw"),
+            ReadbackAnswer(question_id="q2", reason="Rs 350", total_price_inr=350, available=True, source="raw"),
+            ReadbackAnswer(question_id="q3", reason="Open until 21:00", total_price_inr=300, available=True, source="raw"),
         ],
         [
-            ReadbackAnswer(question_id="q1", answer="₹300", price_inr=300, available=True, source="published"),
-            ReadbackAnswer(question_id="q2", answer="₹350", price_inr=350, available=True, source="published"),
-            ReadbackAnswer(question_id="q3", answer="Open until 21:00", available=True, source="published"),
+            ReadbackAnswer(question_id="q1", reason="Rs 300", total_price_inr=300, available=True, source="published"),
+            ReadbackAnswer(question_id="q2", reason="Rs 350", total_price_inr=350, available=True, source="published"),
+            ReadbackAnswer(question_id="q3", reason="Open until 21:00", total_price_inr=300, available=True, source="published"),
         ],
     )
 

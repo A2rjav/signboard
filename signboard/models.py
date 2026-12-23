@@ -127,10 +127,11 @@ class ReadbackQuestion(BaseModel):
 
 class ReadbackAnswer(BaseModel):
     question_id: str
-    answer: str
-    price_inr: int | None = None
     available: bool | None = None
+    total_price_inr: int | None = None
+    reason: str = ""
     source: str = ""
+    breakdown: list[str] = Field(default_factory=list)
 
 
 class ReadbackDisagreement(BaseModel):
@@ -139,6 +140,18 @@ class ReadbackDisagreement(BaseModel):
     raw_answer: str
     published_answer: str
     reason: str
+    raw: ReadbackAnswer | None = None
+    published: ReadbackAnswer | None = None
+    verdict: str = "disagreement"
+
+
+class ReadbackItem(BaseModel):
+    question_id: str
+    question: str
+    raw: ReadbackAnswer
+    published: ReadbackAnswer
+    verdict: Literal["match", "disagreement", "gap", "settled"]
+    reason: str = ""
 
 
 class ReadbackReport(BaseModel):
@@ -146,6 +159,7 @@ class ReadbackReport(BaseModel):
     raw_answers: list[ReadbackAnswer] = Field(default_factory=list)
     published_answers: list[ReadbackAnswer] = Field(default_factory=list)
     disagreements: list[ReadbackDisagreement] = Field(default_factory=list)
+    items: list[ReadbackItem] = Field(default_factory=list)
     checked_count: int = 0
     checked_total: int = 0
     passed: bool = False

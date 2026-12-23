@@ -63,7 +63,7 @@ def score_answer(answer: ReadbackAnswer, expected: dict[str, Any]) -> bool:
         return False
     exp_price = expected.get("expected_price_inr")
     if exp_price is not None:
-        return answer.price_inr == int(exp_price)
+        return answer.total_price_inr == int(exp_price)
     if exp_avail is not None:
         return answer.available is not None and bool(answer.available) == bool(exp_avail)
     return True
@@ -145,7 +145,7 @@ def evaluate_card(entry: dict[str, Any], work_dir: Path) -> CardEvalResult:
         else:
             failures.append(
                 f"{qid}: {q_exp['question']} (expected price={q_exp.get('expected_price_inr')}, "
-                f"avail={q_exp.get('expected_available')}; signboard got price={p_ans.price_inr}, avail={p_ans.available})"
+                f"avail={q_exp.get('expected_available')}; signboard got price={p_ans.total_price_inr}, avail={p_ans.available})"
             )
             if qid in flagged_ids:
                 caught += 1

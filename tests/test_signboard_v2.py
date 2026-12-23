@@ -71,12 +71,12 @@ def test_readback_catches_mismatch_and_gates_golive(
         ),
     ]
     raw_ans = [
-        ReadbackAnswer(question_id="q1", answer="₹300", price_inr=300, available=True, source="raw"),
-        ReadbackAnswer(question_id="q2", answer="Closed Tuesday", available=False, source="raw"),
+        ReadbackAnswer(question_id="q1", reason="Rs 300", total_price_inr=300, available=True, source="raw"),
+        ReadbackAnswer(question_id="q2", reason="Closed Tuesday", available=False, source="raw"),
     ]
     pub_bad = [
-        ReadbackAnswer(question_id="q1", answer="₹800", price_inr=800, available=True, source="published"),
-        ReadbackAnswer(question_id="q2", answer="Closed Tuesday", available=False, source="published"),
+        ReadbackAnswer(question_id="q1", reason="Rs 800", total_price_inr=800, available=True, source="published"),
+        ReadbackAnswer(question_id="q2", reason="Closed Tuesday", available=False, source="published"),
     ]
     rep_bad = readback.compare_readback_answers(qs, raw_ans, pub_bad)
     assert rep_bad.passed is False
@@ -85,7 +85,7 @@ def test_readback_catches_mismatch_and_gates_golive(
     assert len(rep_bad.disagreements) == 1
     assert "300" in rep_bad.disagreements[0].reason and "800" in rep_bad.disagreements[0].reason
     msg = readback.format_disagreements_message(rep_bad)
-    assert "1)" in msg and "₹800" in msg
+    assert "1)" in msg and "800" in msg
 
     # Now wire into Hub onboarding: first pass disagrees -> answering_readback; owner settles -> live!
     monkeypatch.setenv("SIGNBOARD_DATA_DIR", str(tmp_path))
@@ -109,8 +109,8 @@ def test_readback_catches_mismatch_and_gates_golive(
         if rb_calls["n"] == 1:
             return rep_bad
         pub_ok = [
-            ReadbackAnswer(question_id="q1", answer="₹300", price_inr=300, available=True, source="published"),
-            ReadbackAnswer(question_id="q2", answer="Closed Tuesday", available=False, source="published"),
+            ReadbackAnswer(question_id="q1", reason="Rs 300", total_price_inr=300, available=True, source="published"),
+            ReadbackAnswer(question_id="q2", reason="Closed Tuesday", available=False, source="published"),
         ]
         return readback.compare_readback_answers(qs, raw_ans, pub_ok)
 
@@ -450,8 +450,8 @@ def test_eval_cards_scoring_logic() -> None:
     sys.modules["eval_cards"] = mod
     spec.loader.exec_module(mod)
 
-    ans_ok = ReadbackAnswer(question_id="q1", answer="₹300", price_inr=300, available=True)
-    ans_bad = ReadbackAnswer(question_id="q1", answer="₹800", price_inr=800, available=True)
+    ans_ok = ReadbackAnswer(question_id="q1", reason="Rs 300", total_price_inr=300, available=True)
+    ans_bad = ReadbackAnswer(question_id="q1", reason="Rs 800", total_price_inr=800, available=True)
     exp = {"expected_price_inr": 300, "expected_available": True}
     assert mod.score_answer(ans_ok, exp) is True
     assert mod.score_answer(ans_bad, exp) is False
@@ -505,12 +505,12 @@ def test_readback_default_on_no_skip_and_all_paths_gated(
         ReadbackQuestion(id="q2", question="What is Beard Trim?", service_id="beard-trim", category="pricing"),
     ]
     raw_ans = [
-        ReadbackAnswer(question_id="q1", answer="₹300", price_inr=300, available=True, source="raw"),
-        ReadbackAnswer(question_id="q2", answer="₹150", price_inr=150, available=True, source="raw"),
+        ReadbackAnswer(question_id="q1", reason="Rs 300", total_price_inr=300, available=True, source="raw"),
+        ReadbackAnswer(question_id="q2", reason="Rs 150", total_price_inr=150, available=True, source="raw"),
     ]
     pub_bad = [
-        ReadbackAnswer(question_id="q1", answer="₹800", price_inr=800, available=True, source="published"),
-        ReadbackAnswer(question_id="q2", answer="₹250", price_inr=250, available=True, source="published"),
+        ReadbackAnswer(question_id="q1", reason="Rs 800", total_price_inr=800, available=True, source="published"),
+        ReadbackAnswer(question_id="q2", reason="Rs 250", total_price_inr=250, available=True, source="published"),
     ]
     rep_two_bad = readback.compare_readback_answers(qs, raw_ans, pub_bad)
     rep_all_ok = readback.compare_readback_answers(qs, raw_ans, raw_ans)
@@ -605,40 +605,32 @@ def test_readback_time_not_price_both_unknown_and_1_eq_300_updates_spec(
     sample_spec: ShopSpec,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    # 1. Clock times must never parse as prices; currency-marked amounts must
-    assert readback._extract_int_inr("Open from 8:00 AM to 20:00") is None
-    assert readback._extract_int_inr("Last slot at 19:30") is None
-    assert readback._extract_int_inr("2 chairs available") is None
-    assert readback._extract_int_inr("₹300") == 300
-    assert readback._extract_int_inr("Rs. 450") == 450
-    assert readback._extract_int_inr("INR 500") == 500
-    assert readback._extract_int_inr("350 rupees") == 350
-
-    q_hours = ReadbackQuestion(id="qh", question="When does it open?", category="hours")
-    rep_time = readback.compare_readback_answers(
-        [q_hours],
-        [ReadbackAnswer(question_id="qh", answer="Open at 8:00 AM", available=True, source="raw")],
-        [ReadbackAnswer(question_id="qh", answer="Open at 08:00", available=True, source="published")],
+    # 1. Closed/unavailable matches even if raw accidentally included prose; matching prices pass
+    q_closed = ReadbackQuestion(id="qc", question="Can I book Haircut (Gents) on Tuesday at 11:00 am, and what is the total price?", service_id="haircut", variant="Gents", category="booking")
+    rep_closed = readback.compare_readback_answers(
+        [q_closed],
+        [ReadbackAnswer(question_id="qc", available=False, total_price_inr=None, reason="Closed Tuesday", source="raw")],
+        [ReadbackAnswer(question_id="qc", available=False, total_price_inr=None, reason="Closed on Tuesday", source="published")],
     )
-    assert rep_time.passed is True
+    assert rep_closed.passed is True
 
-    # 2. Both unknown -> flagged as disagreement, NOT counted as agreement
-    q_price = ReadbackQuestion(id="qp", question="What is Haircut price?", service_id="haircut", variant="Gents", category="pricing")
+    # 2. Both unknown or raw unknown where published has a value -> flagged as gap, NOT counted as match
+    q_price = ReadbackQuestion(id="qp", question="Can I book Haircut (Gents) on Saturday at 6:00 pm, and what is the total price?", service_id="haircut", variant="Gents", category="booking")
     rep_unk_price = readback.compare_readback_answers(
         [q_price],
-        [ReadbackAnswer(question_id="qp", answer="Not clearly stated", price_inr=None, available=None, source="raw")],
-        [ReadbackAnswer(question_id="qp", answer="Not found in published data", price_inr=None, available=None, source="published")],
+        [ReadbackAnswer(question_id="qp", reason="Not clearly stated", total_price_inr=None, available=None, source="raw")],
+        [ReadbackAnswer(question_id="qp", reason="Haircut (Gents): Rs 300", total_price_inr=300, available=True, source="published")],
     )
     assert rep_unk_price.passed is False
     assert len(rep_unk_price.disagreements) == 1
 
-    rep_unk_hours = readback.compare_readback_answers(
-        [q_hours],
-        [ReadbackAnswer(question_id="qh", answer="unknown", available=None, source="raw")],
-        [ReadbackAnswer(question_id="qh", answer="unknown", available=None, source="published")],
+    rep_unk_both = readback.compare_readback_answers(
+        [q_price],
+        [ReadbackAnswer(question_id="qp", reason="unknown", available=None, total_price_inr=None, source="raw")],
+        [ReadbackAnswer(question_id="qp", reason="unknown", available=None, total_price_inr=None, source="published")],
     )
-    assert rep_unk_hours.passed is False
-    assert len(rep_unk_hours.disagreements) == 1
+    assert rep_unk_both.passed is False
+    assert len(rep_unk_both.disagreements) == 1
 
     # 3. "1=300" updates published ShopSpec price and re-checks against corrected spec
     bad_spec = sample_spec.model_copy(
@@ -687,7 +679,7 @@ def test_readback_time_not_price_both_unknown_and_1_eq_300_updates_spec(
     def real_published_readback(spec, **kw):
         rules_files = sorted(get_settings().shop_dir(spec.slug).glob("rules_v*.py"))
         rpath = rules_files[-1]
-        raw_ans = [ReadbackAnswer(question_id="q1", answer="₹300", price_inr=300, available=True, source="raw")]
+        raw_ans = [ReadbackAnswer(question_id="q1", reason="Rs 300", total_price_inr=300, available=True, source="raw")]
         pub_ans = readback.answer_from_published([q1], spec, rules_path=rpath, use_llm=False)
         return readback.compare_readback_answers([q1], raw_ans, pub_ans)
 
@@ -711,7 +703,7 @@ def test_readback_time_not_price_both_unknown_and_1_eq_300_updates_spec(
     hub_client.post("/api/mirror/send", data={"owner_id": "owner-fix", "text": "1"})
     r_rules = hub_client.post("/api/mirror/send", data={"owner_id": "owner-fix", "text": "Tuesday closed"})
     assert r_rules.json()["state"] == "answering_readback"
-    assert "₹800" in r_rules.json()["replies"][0]
+    assert "800" in r_rules.json()["replies"][0]
 
     r_fix = hub_client.post("/api/mirror/send", data={"owner_id": "owner-fix", "text": "1=300"})
     assert r_fix.json()["state"] == "live"
@@ -762,18 +754,16 @@ def test_independent_read_no_leak_voice_before_photo_and_session_lock(
             raw_prompts.append(prompt)
             return readback._AnswerBatch(
                 answers=[
-                    readback.ReadbackAnswer(question_id="q1", answer="₹300", price_inr=300, available=True)
+                    readback._RawAnswerItem(question_id="q1", reason="Rs 300", total_price_inr=300, available=True)
                 ]
             )
-        return readback._QuestionBatch(
-            questions=[
-                readback.ReadbackQuestion(
-                    id="q1",
-                    question="What is Haircut (Gents)?",
+        return readback._PickedSlotBatch(
+            picks=[
+                readback._PickedBookingSlot(
                     service_id="haircut",
                     variant="Gents",
-                    when_iso=_next_saturday_iso(18, 0),
-                    category="pricing",
+                    weekday="Saturday",
+                    time="18:00",
                 )
             ]
         )
@@ -807,7 +797,7 @@ def test_independent_read_no_leak_voice_before_photo_and_session_lock(
         readback,
         "answer_from_published",
         lambda qs, spec, rules_path=None, **kw: [
-            readback.ReadbackAnswer(question_id=q.id, answer="₹300", price_inr=300, available=True, source="published")
+            readback.ReadbackAnswer(question_id=q.id, reason="Rs 300", total_price_inr=300, available=True, source="published")
             for q in qs
         ],
     )

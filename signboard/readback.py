@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import json
 import re
+import tempfile
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -21,6 +22,7 @@ from signboard import llm
 from signboard.models import (
     ReadbackAnswer,
     ReadbackDisagreement,
+    ReadbackItem,
     ReadbackQuestion,
     ReadbackReport,
     Service,
@@ -28,7 +30,7 @@ from signboard.models import (
     slugify,
 )
 from signboard.runtime import rules_worker
-from signboard.runtime.pages import build_json_ld, render_llms_txt
+from signboard.runtime.mcp_server import quote_service_booking
 
 IST = timezone(timedelta(hours=5, minutes=30))
 _WEEKDAY_NAMES = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"]
@@ -65,8 +67,15 @@ class _PickedSlotBatch(BaseModel):
     picks: list[_PickedBookingSlot] = Field(default_factory=list)
 
 
+class _RawAnswerItem(BaseModel):
+    question_id: str
+    available: bool | None = None
+    total_price_inr: int | None = None
+    reason: str = ""
+
+
 class _AnswerBatch(BaseModel):
-    answers: list[ReadbackAnswer] = Field(default_factory=list)
+    answers: list[_RawAnswerItem] = Field(default_factory=list)
 
 
 def _next_weekday_dt(weekday: int, hour: int, minute: int = 0) -> datetime:
@@ -440,12 +449,17 @@ def answer_from_raw(
     voice_transcript: str = "",
     owner_rules_text: str = "",
 ) -> list[ReadbackAnswer]:
-    """Independent AI #1: answers questions strictly from the raw photo + raw voice transcript."""
+    """Independent AI #1: answers all questions in one call strictly from the raw photo + owner's words."""
     q_payload = json.dumps([q.model_dump() for q in questions], indent=2, ensure_ascii=False)
-    prompt = f"""You are an INDEPENDENT auditor checking a shop's raw price-list photo and owner's raw voice transcript.
-You have NOT seen Signboard's database, rules code, or booking page.
-Answer each question below strictly from the attached photo (if provided) and the raw owner notes/transcript below.
-If the photo or transcript does not clearly specify an answer, set price_inr=null and available=null and explain the gap in `answer`.
+    prompt = f"""You are an INDEPENDENT auditor checking a shop's raw rate-card photo and owner's own words.
+You have NOT seen Signboard's catalog, rules code, or booking page.
+Answer each booking question below strictly from the attached photo (if provided) and the owner's raw voice transcript / typed notes below.
+
+For EACH question, return structured JSON with:
+- `question_id`: matching id from QUESTIONS
+- `available`: true if the shop is open and can accept that booking at that day and time (fitting within open hours / last booking time), false if closed or outside hours, or null if the photo and owner's words do not settle it.
+- `total_price_inr`: integer TOTAL PAYABLE in INR that the customer pays at that moment (base price plus any applicable surcharge, or minus any discount). NEVER put just a surcharge (like 50) or a price difference here — always the full total payable. MUST be null when `available` is false, or when the photo and owner's words do not settle the total price (do NOT guess!).
+- `reason`: one short sentence explaining how you got your answer, or what is missing if null.
 
 RAW VOICE TRANSCRIPT:
 {voice_transcript or '(none provided)'}
@@ -457,15 +471,24 @@ QUESTIONS:
 {q_payload}
 """
     batch = llm.json_call(prompt=prompt, schema=_AnswerBatch, image=image_bytes, fast=False)
-    by_id = {a.question_id: a.model_copy(update={"source": "raw"}) for a in batch.answers}
+    by_id: dict[str, ReadbackAnswer] = {}
+    for item in batch.answers:
+        total = None if item.available is False else item.total_price_inr
+        by_id[item.question_id] = ReadbackAnswer(
+            question_id=item.question_id,
+            available=item.available,
+            total_price_inr=total,
+            reason=(item.reason or "").strip(),
+            source="raw",
+        )
     return [
         by_id.get(
             q.id,
             ReadbackAnswer(
                 question_id=q.id,
-                answer="Not clearly stated on the raw photo or voice note.",
-                price_inr=None,
                 available=None,
+                total_price_inr=None,
+                reason="Not clearly stated on the raw photo or voice note.",
                 source="raw",
             ),
         )
@@ -473,29 +496,88 @@ QUESTIONS:
     ]
 
 
-def _extract_int_inr(text: str) -> int | None:
-    """Extract an integer INR amount ONLY from explicitly currency-marked phrases (never clock times or bare prose numbers)."""
-    if not text:
-        return None
-    m = re.search(r"(?:₹|rs\.?|inr)\s*(\d+(?:,\d+)*)(?!\s*:)", text, flags=re.IGNORECASE)
-    if m:
-        return int(m.group(1).replace(",", ""))
-    m2 = re.search(r"\b(\d+(?:,\d+)*)\s*(?:rupees?|rs\.?|inr)\b", text, flags=re.IGNORECASE)
-    if m2:
-        return int(m2.group(1).replace(",", ""))
-    return None
+def _quote_with_rules_path(
+    questions: list[ReadbackQuestion],
+    spec: ShopSpec,
+    rules_path: Path,
+) -> list[ReadbackAnswer]:
+    out: list[ReadbackAnswer] = []
+    for q in questions:
+        if q.service_id:
+            res = quote_service_booking(
+                spec,
+                rules_path,
+                q.service_id,
+                q.variant,
+                q.when_iso,
+                [],
+                check_past=False,
+            )
+            if res.get("ok") and res.get("price_inr") is not None:
+                total = int(res["price_inr"])
+                bd = [str(line).strip() for line in (res.get("breakdown") or []) if str(line).strip()]
+                reason = "; ".join(bd) if bd else f"Total Rs {total}."
+                out.append(
+                    ReadbackAnswer(
+                        question_id=q.id,
+                        available=True,
+                        total_price_inr=total,
+                        reason=reason,
+                        source="published",
+                        breakdown=bd,
+                    )
+                )
+            else:
+                out.append(
+                    ReadbackAnswer(
+                        question_id=q.id,
+                        available=False,
+                        total_price_inr=None,
+                        reason=str(res.get("reason") or "Unavailable at requested time."),
+                        source="published",
+                        breakdown=[],
+                    )
+                )
+            continue
 
+        if q.when_iso:
+            try:
+                open_res = rules_worker.is_open(rules_path, q.when_iso, 30)
+                ok = bool(open_res.get("ok"))
+                out.append(
+                    ReadbackAnswer(
+                        question_id=q.id,
+                        available=ok,
+                        total_price_inr=None,
+                        reason="Open at requested time." if ok else str(open_res.get("reason") or "Closed."),
+                        source="published",
+                        breakdown=[],
+                    )
+                )
+            except Exception as exc:
+                out.append(
+                    ReadbackAnswer(
+                        question_id=q.id,
+                        available=None,
+                        total_price_inr=None,
+                        reason=str(exc),
+                        source="published",
+                        breakdown=[],
+                    )
+                )
+            continue
 
-_UNKNOWN_TEXT_RE = re.compile(
-    r"\b(?:unknown|not clearly stated|not stated|not found|not specified|not mentioned|"
-    r"unclear|unable to|cannot determine|can't tell|no information|n/a|don't know|dont know|"
-    r"see published catalog)\b|\(missing\)",
-    flags=re.IGNORECASE,
-)
-
-
-def _is_unknown_text(text: str | None) -> bool:
-    return bool(_UNKNOWN_TEXT_RE.search(text or ""))
+        out.append(
+            ReadbackAnswer(
+                question_id=q.id,
+                available=None,
+                total_price_inr=None,
+                reason="Question has no service_id or time to quote.",
+                source="published",
+                breakdown=[],
+            )
+        )
+    return out
 
 
 def answer_from_published(
@@ -503,313 +585,163 @@ def answer_from_published(
     spec: ShopSpec,
     rules_path: str | Path | None = None,
     *,
+    rules_source: str | None = None,
     base_url: str = "http://127.0.0.1:8801",
-    use_llm: bool = True,
+    use_llm: bool = False,
 ) -> list[ReadbackAnswer]:
-    """Independent AI #2: answers strictly from Signboard's published outputs (llms.txt, JSON-LD, rules quotes)."""
-    llms_txt = render_llms_txt(spec, base_url)
-    json_ld = json.dumps(build_json_ld(spec, base_url), indent=2, ensure_ascii=False)
-
-    # Run deterministic published quotes/availability via rules_worker when rules_path exists
-    tool_observations: dict[str, dict[str, Any]] = {}
+    """Evaluate every question directly through the real MCP quote/rules engine (no LLM)."""
     if rules_path is not None and Path(rules_path).is_file():
-        for q in questions:
-            obs: dict[str, Any] = {}
-            if q.when_iso:
-                dur = 30
-                if q.service_id:
-                    svc = next((s for s in spec.services if s.id == q.service_id), None)
-                    if svc:
-                        dur = svc.duration_min
-                try:
-                    obs["is_open"] = rules_worker.is_open(rules_path, q.when_iso, dur)
-                except Exception as exc:
-                    obs["is_open"] = {"ok": False, "reason": str(exc)}
-                if q.category == "capacity":
-                    try:
-                        obs["capacity"] = rules_worker.capacity(rules_path, q.when_iso)
-                    except Exception:
-                        pass
-            if q.service_id and q.when_iso:
-                try:
-                    obs["quote"] = rules_worker.quote(rules_path, q.service_id, q.variant, q.when_iso, [])
-                except Exception as exc:
-                    obs["quote"] = {"ok": False, "reason": str(exc)}
-            if obs:
-                tool_observations[q.id] = obs
+        return _quote_with_rules_path(questions, spec, Path(rules_path))
 
-    if not use_llm:
-        out: list[ReadbackAnswer] = []
-        for q in questions:
-            obs = tool_observations.get(q.id) or {}
-            quote = obs.get("quote")
-            open_res = obs.get("is_open")
-            if isinstance(quote, dict):
-                if quote.get("ok") and quote.get("price_inr") is not None:
-                    price = int(quote["price_inr"])
-                    out.append(
-                        ReadbackAnswer(
-                            question_id=q.id,
-                            answer=f"₹{price} ({'; '.join(quote.get('breakdown') or [])})",
-                            price_inr=price,
-                            available=True,
-                            source="published",
-                        )
-                    )
-                    continue
-                out.append(
-                    ReadbackAnswer(
-                        question_id=q.id,
-                        answer=str(quote.get("reason") or "Unavailable"),
-                        price_inr=None,
-                        available=False,
-                        source="published",
-                    )
-                )
-                continue
-            if isinstance(open_res, dict) and q.category in ("hours", "last_slot"):
-                ok = bool(open_res.get("ok"))
-                out.append(
-                    ReadbackAnswer(
-                        question_id=q.id,
-                        answer="Open" if ok else str(open_res.get("reason") or "Closed"),
-                        price_inr=None,
-                        available=ok,
-                        source="published",
-                    )
-                )
-                continue
-            if "capacity" in obs:
-                out.append(
-                    ReadbackAnswer(
-                        question_id=q.id,
-                        answer=f"{obs['capacity']} chairs",
-                        price_inr=None,
-                        available=True,
-                        source="published",
-                    )
-                )
-                continue
-            out.append(
-                ReadbackAnswer(
-                    question_id=q.id,
-                    answer="See published catalog.",
-                    price_inr=None,
-                    available=None,
-                    source="published",
-                )
-            )
-        return out
+    if rules_source:
+        with tempfile.TemporaryDirectory(prefix="signboard_rb_") as tmpdir:
+            tmp_rules = Path(tmpdir) / "rules.py"
+            tmp_rules.write_text(rules_source, encoding="utf-8")
+            return _quote_with_rules_path(questions, spec, tmp_rules)
 
-    q_payload = json.dumps([q.model_dump() for q in questions], indent=2, ensure_ascii=False)
-    obs_payload = json.dumps(tool_observations, indent=2, ensure_ascii=False)
-    prompt = f"""You are an INDEPENDENT customer-side AI that sees ONLY what Signboard publishes for this shop.
-Answer every question strictly using the published llms.txt, JSON-LD, and live MCP quote/availability outputs below.
-Do NOT guess missing prices or rules.
-
-PUBLISHED llms.txt:
-{llms_txt}
-
-PUBLISHED JSON-LD:
-{json_ld}
-
-LIVE MCP / RULES OUTPUTS:
-{obs_payload}
-
-QUESTIONS:
-{q_payload}
-"""
-    batch = llm.json_call(prompt=prompt, schema=_AnswerBatch, image=None, fast=False)
-    by_id = {a.question_id: a.model_copy(update={"source": "published"}) for a in batch.answers}
     return [
-        by_id.get(
-            q.id,
-            ReadbackAnswer(
-                question_id=q.id,
-                answer="Not found in published data.",
-                price_inr=None,
-                available=None,
-                source="published",
-            ),
+        ReadbackAnswer(
+            question_id=q.id,
+            available=None,
+            total_price_inr=None,
+            reason="No published rules module available to quote.",
+            source="published",
+            breakdown=[],
         )
         for q in questions
     ]
+
+
+def _format_answer_summary(ans: ReadbackAnswer | None, *, include_open_with_price: bool = False) -> str:
+    if ans is None:
+        return "(missing)"
+    if ans.available is False:
+        return "closed"
+    if ans.available is True and ans.total_price_inr is not None:
+        return f"open, Rs {ans.total_price_inr}" if include_open_with_price else f"Rs {ans.total_price_inr}"
+    if ans.available is True and ans.total_price_inr is None:
+        return "open, price unclear"
+    if ans.available is None and ans.total_price_inr is not None:
+        return f"Rs {ans.total_price_inr}"
+    return "not stated"
 
 
 def compare_readback_answers(
     questions: list[ReadbackQuestion],
     raw_answers: list[ReadbackAnswer],
     published_answers: list[ReadbackAnswer],
+    *,
+    settled_ids: set[str] | None = None,
 ) -> ReadbackReport:
-    """Compare raw AI answers against published AI answers; any disagreement or gap flags the owner."""
+    """Compare structured raw answers against structured published answers without text heuristics."""
     raw_map = {a.question_id: a for a in raw_answers}
     pub_map = {a.question_id: a for a in published_answers}
+    settled = set(settled_ids or set())
     disagreements: list[ReadbackDisagreement] = []
+    items: list[ReadbackItem] = []
     checked_count = 0
 
     for q in questions:
         raw = raw_map.get(q.id)
         pub = pub_map.get(q.id)
-        if raw is None or pub is None:
-            disagreements.append(
-                ReadbackDisagreement(
+        raw_obj = raw or ReadbackAnswer(
+            question_id=q.id,
+            available=None,
+            total_price_inr=None,
+            reason="Missing raw answer.",
+            source="raw",
+        )
+        pub_obj = pub or ReadbackAnswer(
+            question_id=q.id,
+            available=None,
+            total_price_inr=None,
+            reason="Missing published answer.",
+            source="published",
+        )
+
+        if q.id in settled:
+            verdict = "settled"
+            reason = "Confirmed by owner."
+            checked_count += 1
+            items.append(
+                ReadbackItem(
                     question_id=q.id,
                     question=q.question,
-                    raw_answer=raw.answer if raw else "(missing)",
-                    published_answer=pub.answer if pub else "(missing)",
-                    reason="Missing answer from one reader.",
-                )
-            )
-            continue
-
-        raw_price = raw.price_inr if raw.price_inr is not None else _extract_int_inr(raw.answer)
-        pub_price = pub.price_inr if pub.price_inr is not None else _extract_int_inr(pub.answer)
-
-        # Open question / explicit gap from raw reader
-        if q.category == "voice_open_question" and (
-            (raw.price_inr is None and raw.available is None) or _is_unknown_text(raw.answer)
-        ):
-            disagreements.append(
-                ReadbackDisagreement(
-                    question_id=q.id,
-                    question=q.question,
-                    raw_answer=raw.answer,
-                    published_answer=pub.answer,
-                    reason="Open question from owner voice note needs confirmation.",
-                )
-            )
-            continue
-
-        # Availability mismatch or unknown availability
-        if raw.available is not None and pub.available is not None and raw.available != pub.available:
-            disagreements.append(
-                ReadbackDisagreement(
-                    question_id=q.id,
-                    question=q.question,
-                    raw_answer=raw.answer,
-                    published_answer=pub.answer,
-                    reason=f"Availability mismatch: raw={raw.available} vs published={pub.available}",
-                )
-            )
-            continue
-        if q.category in ("hours", "last_slot"):
-            if (raw.available is None) != (pub.available is None):
-                disagreements.append(
-                    ReadbackDisagreement(
-                        question_id=q.id,
-                        question=q.question,
-                        raw_answer=raw.answer,
-                        published_answer=pub.answer,
-                        reason="One reader could not determine availability; owner confirmation needed.",
-                    )
-                )
-                continue
-            if raw.available is None and pub.available is None:
-                disagreements.append(
-                    ReadbackDisagreement(
-                        question_id=q.id,
-                        question=q.question,
-                        raw_answer=raw.answer,
-                        published_answer=pub.answer,
-                        reason="Both readers returned unknown availability; owner confirmation needed.",
-                    )
-                )
-                continue
-
-        # Explicit unknown/gap phrases from either or both readers
-        raw_unk = _is_unknown_text(raw.answer)
-        pub_unk = _is_unknown_text(pub.answer)
-        if raw_unk or pub_unk:
-            reason = (
-                "Both readers returned unknown; owner confirmation needed."
-                if (raw_unk and pub_unk)
-                else "One reader returned unknown while the other gave an answer."
-            )
-            disagreements.append(
-                ReadbackDisagreement(
-                    question_id=q.id,
-                    question=q.question,
-                    raw_answer=raw.answer,
-                    published_answer=pub.answer,
+                    raw=raw_obj,
+                    published=pub_obj,
+                    verdict="settled",
                     reason=reason,
                 )
             )
             continue
 
-        # Price mismatch or missing price (catches e.g. ₹300 misread as ₹800, or both unknown)
-        if q.category in ("pricing", "evening_rule", "combo") or (raw_price is not None or pub_price is not None):
-            if raw_price is not None and pub_price is not None:
-                if raw_price != pub_price:
-                    disagreements.append(
-                        ReadbackDisagreement(
-                            question_id=q.id,
-                            question=q.question,
-                            raw_answer=raw.answer,
-                            published_answer=pub.answer,
-                            reason=f"Price mismatch: raw photo/voice says ₹{raw_price}, published says ₹{pub_price}.",
-                        )
-                    )
-                    continue
-            elif (raw_price is None) != (pub_price is None):
-                disagreements.append(
-                    ReadbackDisagreement(
-                        question_id=q.id,
-                        question=q.question,
-                        raw_answer=raw.answer,
-                        published_answer=pub.answer,
-                        reason="One reader found a price while the other found a gap.",
-                    )
+        if raw is None or pub is None:
+            verdict = "gap"
+            reason = "Missing answer from one reader."
+        elif raw.available is False and pub.available is False:
+            verdict = "match"
+            reason = "Both closed / unavailable."
+        elif raw.available is not None and pub.available is not None and raw.available != pub.available:
+            verdict = "disagreement"
+            reason = (
+                f"Availability differs: card/voice says {'open' if raw.available else 'closed'}, "
+                f"published says {'open' if pub.available else 'closed'}."
+            )
+        elif raw.available is None and pub.available is not None:
+            verdict = "gap"
+            reason = "Card and voice note do not settle availability; owner confirmation needed."
+        elif pub.available is None:
+            verdict = "gap"
+            reason = "Published quote could not determine availability; owner confirmation needed."
+        else:
+            # Both available is True
+            if raw.total_price_inr is None and pub.total_price_inr is not None:
+                verdict = "gap"
+                reason = "Card and voice note do not settle the total price; owner confirmation needed."
+            elif raw.total_price_inr is not None and pub.total_price_inr is None:
+                verdict = "gap"
+                reason = "Published quote did not return a total price; owner confirmation needed."
+            elif raw.total_price_inr is None and pub.total_price_inr is None:
+                verdict = "gap"
+                reason = "Neither reader settled the total price; owner confirmation needed."
+            elif raw.total_price_inr != pub.total_price_inr:
+                verdict = "disagreement"
+                reason = (
+                    f"Total price differs: card/voice says Rs {raw.total_price_inr}, "
+                    f"published says Rs {pub.total_price_inr}."
                 )
-                continue
-            elif q.category in ("pricing", "evening_rule", "combo"):
-                if not (raw.available is False and pub.available is False):
-                    disagreements.append(
-                        ReadbackDisagreement(
-                            question_id=q.id,
-                            question=q.question,
-                            raw_answer=raw.answer,
-                            published_answer=pub.answer,
-                            reason="Both readers returned unknown price; owner confirmation needed.",
-                        )
-                    )
-                    continue
-
-        # Catch-all for both-unknown unstructured answers (neither price nor availability known)
-        if (
-            raw.price_inr is None
-            and raw_price is None
-            and raw.available is None
-            and pub.price_inr is None
-            and pub_price is None
-            and pub.available is None
-        ):
-            if q.category == "capacity":
-                raw_cnt = re.search(r"\b(\d+)\b(?!\s*:)", raw.answer or "")
-                pub_cnt = re.search(r"\b(\d+)\b(?!\s*:)", pub.answer or "")
-                if not (raw_cnt and pub_cnt and int(raw_cnt.group(1)) == int(pub_cnt.group(1))):
-                    disagreements.append(
-                        ReadbackDisagreement(
-                            question_id=q.id,
-                            question=q.question,
-                            raw_answer=raw.answer,
-                            published_answer=pub.answer,
-                            reason="Capacity mismatch or unknown; owner confirmation needed.",
-                        )
-                    )
-                    continue
             else:
-                disagreements.append(
-                    ReadbackDisagreement(
-                        question_id=q.id,
-                        question=q.question,
-                        raw_answer=raw.answer,
-                        published_answer=pub.answer,
-                        reason="Both readers returned unknown; owner confirmation needed.",
-                    )
-                )
-                continue
+                verdict = "match"
+                reason = f"Both available at Rs {pub.total_price_inr}."
 
-        checked_count += 1
+        items.append(
+            ReadbackItem(
+                question_id=q.id,
+                question=q.question,
+                raw=raw_obj,
+                published=pub_obj,
+                verdict=verdict,
+                reason=reason,
+            )
+        )
+        if verdict == "match":
+            checked_count += 1
+        else:
+            avail_diff = raw_obj.available is not None and pub_obj.available is not None and raw_obj.available != pub_obj.available
+            raw_lbl = _format_answer_summary(raw, include_open_with_price=avail_diff)
+            pub_lbl = _format_answer_summary(pub, include_open_with_price=avail_diff or raw_obj.available is False)
+            disagreements.append(
+                ReadbackDisagreement(
+                    question_id=q.id,
+                    question=q.question,
+                    raw_answer=raw_lbl,
+                    published_answer=pub_lbl,
+                    reason=reason,
+                    raw=raw_obj,
+                    published=pub_obj,
+                    verdict=verdict,
+                )
+            )
 
     total = len(questions)
     return ReadbackReport(
@@ -817,6 +749,7 @@ def compare_readback_answers(
         raw_answers=raw_answers,
         published_answers=published_answers,
         disagreements=disagreements,
+        items=items,
         checked_count=checked_count,
         checked_total=total,
         passed=(len(disagreements) == 0 and total > 0),

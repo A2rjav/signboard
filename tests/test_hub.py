@@ -76,7 +76,7 @@ def test_hub_onboarding_and_booking_flow(
     def fake_readback(spec, **kw):
         rb_calls["n"] += 1
         q = ReadbackQuestion(id="q1", question="Haircut Gents price?", service_id="haircut", variant="Gents", category="pricing")
-        ans = ReadbackAnswer(question_id="q1", answer="₹300", price_inr=300, available=True)
+        ans = ReadbackAnswer(question_id="q1", reason="Rs 300", total_price_inr=300, available=True)
         return readback.compare_readback_answers([q], [ans], [ans])
 
     hub_app = create_hub_app(

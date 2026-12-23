@@ -351,21 +351,8 @@ def _execute_find_shops(store: RuntimeStore, args: dict[str, Any]) -> dict[str, 
             continue
 
         svc, variant = matched_svc
-        check_iso = when_dt.isoformat() if when_dt else _default_open_start_iso(spec)
-
-        if when_dt is not None:
-            open_res = rules_worker.is_open(rules_path, check_iso, svc.duration_min)
-            if not open_res.get("ok"):
-                skipped.append(
-                    {
-                        "slug": spec.slug,
-                        "name": spec.name,
-                        "reason": open_res.get("reason") or "Closed at requested time.",
-                    }
-                )
-                continue
-
-        quote_res = rules_worker.quote(rules_path, svc.id, variant, check_iso, [])
+        check_iso = when_dt.isoformat() if when_dt else None
+        quote_res = quote_service_booking(spec, rules_path, svc.id, variant, check_iso, [], check_past=False)
         if not quote_res.get("ok") or quote_res.get("price_inr") is None:
             skipped.append(
                 {
@@ -447,6 +434,77 @@ def _find_service(spec: ShopSpec, service_id: str):
     return None
 
 
+def quote_service_booking(
+    spec: ShopSpec,
+    rules_path: str | Any,
+    service_id: str,
+    variant: str | None,
+    when_iso: str | None,
+    extras: list[str] | None = None,
+    *,
+    check_past: bool = False,
+) -> dict[str, Any]:
+    """Quote a service booking using the shop's rules engine (shared by MCP tools and read-back)."""
+    svc = _find_service(spec, service_id)
+    if svc is None:
+        return {
+            "ok": False,
+            "available": False,
+            "price_inr": None,
+            "breakdown": [],
+            "reason": f"Unknown service '{service_id}'",
+        }
+
+    if when_iso:
+        try:
+            start_dt = parse_iso_ist(str(when_iso))
+        except ValueError:
+            return {
+                "ok": False,
+                "available": False,
+                "price_inr": None,
+                "breakdown": [],
+                "reason": f"Invalid start datetime '{when_iso}'",
+            }
+        if check_past and start_dt <= now_ist():
+            return {
+                "ok": False,
+                "available": False,
+                "price_inr": None,
+                "breakdown": [],
+                "reason": "Start time is in the past",
+            }
+        open_check = rules_worker.is_open(rules_path, start_dt.isoformat(), svc.duration_min)
+        if not open_check.get("ok"):
+            return {
+                "ok": False,
+                "available": False,
+                "price_inr": None,
+                "breakdown": [],
+                "reason": open_check.get("reason") or "Shop is closed at requested time",
+            }
+        start_iso = start_dt.isoformat()
+    else:
+        start_iso = _default_open_start_iso(spec)
+
+    res = rules_worker.quote(rules_path, svc.id, variant, start_iso, extras or [])
+    if not res.get("ok") or res.get("price_inr") is None:
+        return {
+            "ok": False,
+            "available": False,
+            "price_inr": None,
+            "breakdown": res.get("breakdown", []),
+            "reason": res.get("reason") or "Unable to quote service",
+        }
+    return {
+        **res,
+        "ok": True,
+        "available": True,
+        "price_inr": int(res["price_inr"]),
+        "breakdown": list(res.get("breakdown") or []),
+    }
+
+
 def _execute_tool(
     store: RuntimeStore,
     slug: str,
@@ -488,30 +546,15 @@ def _execute_tool(
             extras = [str(extras)]
         extras = [str(e) for e in extras]
 
-        svc = _find_service(spec, service_id)
-        if svc is None:
-            return {"ok": False, "price_inr": None, "breakdown": [], "reason": f"Unknown service '{service_id}'"}
-
-        if start:
-            try:
-                start_dt = parse_iso_ist(str(start))
-            except ValueError:
-                return {"ok": False, "price_inr": None, "breakdown": [], "reason": f"Invalid start datetime '{start}'"}
-            if start_dt <= now_ist():
-                return {"ok": False, "price_inr": None, "breakdown": [], "reason": "Start time is in the past"}
-            open_check = rules_worker.is_open(rules_path, start_dt.isoformat(), svc.duration_min)
-            if not open_check.get("ok"):
-                return {
-                    "ok": False,
-                    "price_inr": None,
-                    "breakdown": [],
-                    "reason": open_check.get("reason") or "Shop is closed at requested time",
-                }
-            start_iso = start_dt.isoformat()
-        else:
-            start_iso = _default_open_start_iso(spec)
-
-        res = rules_worker.quote(rules_path, svc.id, variant, start_iso, extras)
+        res = quote_service_booking(
+            spec,
+            rules_path,
+            service_id,
+            variant,
+            str(start) if start else None,
+            extras,
+            check_past=True,
+        )
         if not res.get("ok"):
             return {
                 "ok": False,
@@ -520,7 +563,10 @@ def _execute_tool(
                 "reason": res.get("reason") or "Unable to quote service",
             }
         return {
-            **res,
+            "ok": True,
+            "price_inr": res["price_inr"],
+            "breakdown": res.get("breakdown", []),
+            "reason": res.get("reason"),
             "approved_by_owner_on": spec.approved_by_owner_on,
             "checked_summary": spec.checked_summary(),
             "verification_label": spec.display_trust_label(),
