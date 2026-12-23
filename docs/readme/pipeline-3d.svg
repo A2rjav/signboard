@@ -40,9 +40,9 @@
   <text x="44" y="38" font-family="ui-monospace, Menlo, monospace" font-size="11.5" font-weight="700" fill="#F5B316" letter-spacing="1.4">3D TRUST PIPELINE — ZERO SELF-GRADING</text>
 
   <!-- Animated connectors -->
-  <line x1="270" y1="175" x2="318" y2="175" stroke="#F5A511" stroke-width="2.5" class="flow"/>
-  <line x1="560" y1="175" x2="608" y2="175" stroke="#FB923C" stroke-width="2.5" class="flow"/>
-  <line x1="850" y1="175" x2="898" y2="175" stroke="#2DD4BF" stroke-width="2.5" class="flow"/>
+  <line x1="274" y1="175" x2="326" y2="175" stroke="#F5A511" stroke-width="2.5" class="flow"/>
+  <line x1="562" y1="175" x2="614" y2="175" stroke="#FB923C" stroke-width="2.5" class="flow"/>
+  <line x1="850" y1="175" x2="902" y2="175" stroke="#2DD4BF" stroke-width="2.5" class="flow"/>
 
   <!-- Stage 1 -->
   <g transform="translate(40, 82)">

@@ -185,11 +185,11 @@
   <!-- Left 3D Painted Signboard Title Block -->
   <g transform="translate(56, 98)">
     <!-- Hard marigold extrusion behind headline -->
-    <text x="4" y="92" font-family="Georgia, 'Times New Roman', serif" font-size="88" font-weight="700" fill="#C2410C" opacity="0.55" letter-spacing="-1">Signboard</text>
-    <text x="2" y="90" font-family="Georgia, 'Times New Roman', serif" font-size="88" font-weight="700" fill="#F5A511" opacity="0.7" letter-spacing="-1">Signboard</text>
-    <text x="0" y="88" font-family="Georgia, 'Times New Roman', serif" font-size="88" font-weight="700" fill="#FFF7E6" letter-spacing="-1">Signboard</text>
+    <text x="4" y="92" font-family="Georgia, 'Times New Roman', serif" font-size="80" font-weight="700" fill="#C2410C" opacity="0.55" letter-spacing="-1">Signboard</text>
+    <text x="2" y="90" font-family="Georgia, 'Times New Roman', serif" font-size="80" font-weight="700" fill="#F5A511" opacity="0.7" letter-spacing="-1">Signboard</text>
+    <text x="0" y="88" font-family="Georgia, 'Times New Roman', serif" font-size="80" font-weight="700" fill="#FFF7E6" letter-spacing="-1">Signboard</text>
     <!-- 2.0 brass plate -->
-    <g transform="translate(426, 28)">
+    <g transform="translate(476, 34)">
       <rect x="3" y="3" width="66" height="34" rx="8" fill="#C2410C"/>
       <rect x="0" y="0" width="66" height="34" rx="8" fill="#F5B316" stroke="#261711" stroke-width="2"/>
       <text x="33" y="23" text-anchor="middle" font-family="ui-monospace, Menlo, monospace" font-size="18" font-weight="800" fill="#261711">2.0</text>
@@ -197,7 +197,7 @@
   </g>
 
   <!-- Saffron Rule -->
-  <rect x="56" y="206" width="470" height="4" rx="2" fill="#E0561B" class="shimmer"/>
+  <rect x="56" y="206" width="540" height="4" rx="2" fill="#E0561B" class="shimmer"/>
 
   <!-- Tagline -->
   <text x="56" y="246" font-family="-apple-system, 'Segoe UI', Arial, sans-serif" font-size="22" font-weight="600" fill="#FCEFE3">

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/readme/hero-3d.svg" alt="Signboard 2.0 — One photo and a voice note become prices and rules that AI can trust" width="100%">
+  <img src="docs/readme/hero-3d.svg?v=2" alt="Signboard 2.0 — One photo and a voice note become prices and rules that AI can trust" width="100%">
 </p>
 
 <p align="center">
@@ -47,7 +47,7 @@
 ## 3D Trust Pipeline
 
 <p align="center">
-  <img src="docs/readme/pipeline-3d.svg" alt="Signboard 2.0 3D Trust Pipeline" width="100%">
+  <img src="docs/readme/pipeline-3d.svg?v=2" alt="Signboard 2.0 3D Trust Pipeline" width="100%">
 </p>
 
 ### Sequence Diagram
