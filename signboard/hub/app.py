@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hmac
 import json
+import logging
 import os
 import threading
 import time
@@ -21,8 +22,11 @@ from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, Str
 from signboard import caller_agent, state
 from signboard.config import FAVICON_SVG, PROJECT_ROOT, get_settings
 from signboard.hub.conversation import ConversationEngine
+from signboard.hub import whatsapp
 from signboard.hub.whatsapp import HubEventBus
 from signboard.models import ShopSpec, StagingReport
+
+logger = logging.getLogger(__name__)
 
 IST = timezone(timedelta(hours=5, minutes=30))
 
@@ -3183,37 +3187,46 @@ def create_hub_app(
         sid = os.environ.get("TWILIO_ACCOUNT_SID", "").strip()
 
         def _process_in_background() -> None:
-            image_bytes: bytes | None = None
-            audio_bytes: bytes | None = None
-            audio_mime: str | None = None
-            if num_media > 0 and media_url0:
-                auth = (sid, auth_token) if (sid and auth_token) else None
-                try:
-                    with httpx.Client(timeout=30.0, follow_redirects=True) as client:
-                        resp = client.get(media_url0, auth=auth)
-                        resp.raise_for_status()
-                        content = resp.content
-                        ct = media_ct0 or (resp.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
-                        if ct.startswith("audio/"):
-                            audio_bytes = content
-                            audio_mime = ct
-                        else:
-                            image_bytes = content
-                except Exception as exc:
-                    engine.bus.append_mirror(
-                        "out",
-                        from_num,
-                        f"Could not download your WhatsApp attachment ({exc}). Please try sending it again.",
-                    )
-                    return
-            engine.handle_message(
-                owner_id=from_num,
-                text=body,
-                image_bytes=image_bytes,
-                audio_bytes=audio_bytes,
-                audio_mime=audio_mime,
-                media_label=media_url0,
-            )
+            try:
+                image_bytes: bytes | None = None
+                audio_bytes: bytes | None = None
+                audio_mime: str | None = None
+                if num_media > 0 and media_url0:
+                    auth = (sid, auth_token) if (sid and auth_token) else None
+                    try:
+                        with httpx.Client(timeout=30.0, follow_redirects=True) as client:
+                            resp = client.get(media_url0, auth=auth)
+                            resp.raise_for_status()
+                            content = resp.content
+                            ct = media_ct0 or (resp.headers.get("content-type") or "").split(";", 1)[0].strip().lower()
+                            if ct.startswith("audio/"):
+                                audio_bytes = content
+                                audio_mime = ct
+                            else:
+                                image_bytes = content
+                    except Exception as exc:
+                        logger.warning("Twilio media download failed for %s: %s", from_num, exc)
+                        whatsapp.send(
+                            from_num,
+                            f"Could not download your WhatsApp attachment ({exc}). Please try sending it again.",
+                            bus=engine.bus,
+                        )
+                        return
+                engine.handle_message(
+                    owner_id=from_num,
+                    text=body,
+                    image_bytes=image_bytes,
+                    audio_bytes=audio_bytes,
+                    audio_mime=audio_mime,
+                    media_label=media_url0,
+                )
+            except Exception:
+                logger.exception("Background WhatsApp processing failed for %s", from_num)
+                whatsapp.send(
+                    from_num,
+                    "Sorry, that did not go through. Please send it again.",
+                    bus=engine.bus,
+                )
 
         # Reply 200 immediately so Twilio never hits its 15-second webhook timeout.
         background_tasks.add_task(_process_in_background)
