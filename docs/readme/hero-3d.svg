@@ -1,0 +1,223 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1200 440" width="100%" height="100%" role="img" aria-label="Signboard 2.0 — 3D Isometric Hero Banner">
+  <defs>
+    <linearGradient id="bg" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#140B08"/>
+      <stop offset="48%" stop-color="#24130C"/>
+      <stop offset="100%" stop-color="#120A07"/>
+    </linearGradient>
+    <radialGradient id="glowAmber" cx="28%" cy="46%" r="48%">
+      <stop offset="0%" stop-color="#F5A511" stop-opacity="0.30"/>
+      <stop offset="55%" stop-color="#C2410C" stop-opacity="0.10"/>
+      <stop offset="100%" stop-color="#140B08" stop-opacity="0"/>
+    </radialGradient>
+    <radialGradient id="glowTeal" cx="78%" cy="50%" r="42%">
+      <stop offset="0%" stop-color="#2DD4BF" stop-opacity="0.18"/>
+      <stop offset="60%" stop-color="#0F766E" stop-opacity="0.06"/>
+      <stop offset="100%" stop-color="#140B08" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="signFace" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#3E2519"/>
+      <stop offset="100%" stop-color="#24140D"/>
+    </linearGradient>
+    <linearGradient id="signSide" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#F5A511"/>
+      <stop offset="100%" stop-color="#C2410C"/>
+    </linearGradient>
+    <linearGradient id="cardGlass" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FFF7E6" stop-opacity="0.16"/>
+      <stop offset="100%" stop-color="#F5A511" stop-opacity="0.04"/>
+    </linearGradient>
+    <linearGradient id="prismGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#F5B316"/>
+      <stop offset="50%" stop-color="#E0561B"/>
+      <stop offset="100%" stop-color="#2DD4BF"/>
+    </linearGradient>
+    <linearGradient id="badgeGreen" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#14532D"/>
+      <stop offset="100%" stop-color="#166534"/>
+    </linearGradient>
+    <filter id="softGlow" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="8" result="blur"/>
+      <feMerge>
+        <feMergeNode in="blur"/>
+        <feMergeNode in="SourceGraphic"/>
+      </feMerge>
+    </filter>
+    <filter id="cardShadow" x="-20%" y="-20%" width="140%" height="150%">
+      <feDropShadow dx="0" dy="18" stdDeviation="16" flood-color="#000000" flood-opacity="0.55"/>
+    </filter>
+    <pattern id="isoGrid" width="60" height="34.64" patternUnits="userSpaceOnUse">
+      <path d="M30 0 L60 17.32 L30 34.64 L0 17.32 Z" fill="none" stroke="#F5A511" stroke-opacity="0.07" stroke-width="0.8"/>
+    </pattern>
+  </defs>
+
+  <style>
+    .float-slow { animation: floatSlow 5.6s ease-in-out infinite; }
+    .float-mid  { animation: floatMid 4.4s ease-in-out infinite; }
+    .float-fast { animation: floatFast 3.8s ease-in-out infinite; }
+    .pulse-ring { animation: pulseRing 3s ease-out infinite; transform-origin: 960px 215px; }
+    .dash-flow  { stroke-dasharray: 8 10; animation: dashFlow 1.8s linear infinite; }
+    .dash-slow  { stroke-dasharray: 6 12; animation: dashFlow 3.2s linear infinite; }
+    .blink      { animation: blinkDot 1.6s ease-in-out infinite; }
+    .shimmer    { animation: shimmerBar 4s linear infinite; }
+
+    @keyframes floatSlow {
+      0%, 100% { transform: translateY(0px); }
+      50% { transform: translateY(-9px); }
+    }
+    @keyframes floatMid {
+      0%, 100% { transform: translateY(0px); }
+      50% { transform: translateY(8px); }
+    }
+    @keyframes floatFast {
+      0%, 100% { transform: translateY(0px); }
+      50% { transform: translateY(-6px); }
+    }
+    @keyframes pulseRing {
+      0% { transform: scale(0.85); opacity: 0.65; }
+      100% { transform: scale(1.42); opacity: 0; }
+    }
+    @keyframes dashFlow {
+      from { stroke-dashoffset: 36; }
+      to { stroke-dashoffset: 0; }
+    }
+    @keyframes blinkDot {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.3; }
+    }
+    @keyframes shimmerBar {
+      0% { opacity: 0.45; }
+      50% { opacity: 1; }
+      100% { opacity: 0.45; }
+    }
+    @media (prefers-reduced-motion: reduce) {
+      .float-slow, .float-mid, .float-fast, .pulse-ring, .dash-flow, .dash-slow, .blink, .shimmer {
+        animation: none;
+      }
+    }
+  </style>
+
+  <!-- Outer Rounded Frame -->
+  <rect x="0" y="0" width="1200" height="440" rx="22" fill="url(#bg)"/>
+  <rect x="0" y="0" width="1200" height="440" rx="22" fill="url(#glowAmber)"/>
+  <rect x="0" y="0" width="1200" height="440" rx="22" fill="url(#glowTeal)"/>
+  <rect x="0" y="0" width="1200" height="440" rx="22" fill="url(#isoGrid)"/>
+  <rect x="1" y="1" width="1198" height="438" rx="21" fill="none" stroke="#F5A511" stroke-opacity="0.28" stroke-width="1.5"/>
+
+  <!-- Top Status Ribbon -->
+  <g transform="translate(56, 36)">
+    <rect x="0" y="0" width="232" height="30" rx="15" fill="#2F1B12" stroke="#F5A511" stroke-opacity="0.45" stroke-width="1"/>
+    <circle cx="18" cy="15" r="5" fill="#F5A511" class="blink"/>
+    <text x="32" y="19.5" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="11.5" font-weight="600" fill="#FFD27A" letter-spacing="0.8">UNTHOUGHT ROUND 2 · V2.0</text>
+  </g>
+
+  <!-- Right 3D Isometric Scene -->
+  <!-- Connecting glowing circuit paths -->
+  <path d="M 695 250 C 755 250, 770 185, 835 185" fill="none" stroke="#F5A511" stroke-width="2" stroke-opacity="0.7" class="dash-flow"/>
+  <path d="M 730 300 C 785 300, 810 250, 865 250" fill="none" stroke="#2DD4BF" stroke-width="2" stroke-opacity="0.75" class="dash-slow"/>
+  <path d="M 920 185 C 965 185, 980 215, 1020 215" fill="none" stroke="#6EE7A8" stroke-width="2" stroke-opacity="0.7" class="dash-flow"/>
+
+  <!-- Floating 3D Rate-Card Slab (Back Left of Right Cluster) -->
+  <g class="float-slow" filter="url(#cardShadow)">
+    <g transform="translate(615, 118) skewY(-11)">
+      <!-- 3D extrusion -->
+      <path d="M 8 158 L 156 158 L 166 168 L 18 168 Z" fill="#C2410C"/>
+      <path d="M 156 0 L 166 10 L 166 168 L 156 158 Z" fill="#F5A511"/>
+      <!-- Face -->
+      <rect x="0" y="0" width="156" height="158" rx="10" fill="#FFF7E6" stroke="#261711" stroke-width="2.5"/>
+      <rect x="0" y="0" width="156" height="32" rx="8" fill="#3A2318"/>
+      <text x="14" y="21" font-family="Georgia, serif" font-size="13" font-weight="700" fill="#F5B316">RATE CARD</text>
+      <line x1="14" y1="54" x2="96" y2="54" stroke="#3A2318" stroke-width="3.5" stroke-linecap="round"/>
+      <text x="112" y="58" font-family="ui-monospace, Menlo, monospace" font-size="12" font-weight="700" fill="#C2410C">₹300</text>
+      <line x1="14" y1="79" x2="88" y2="79" stroke="#6E5847" stroke-width="3" stroke-linecap="round"/>
+      <text x="112" y="83" font-family="ui-monospace, Menlo, monospace" font-size="12" font-weight="700" fill="#261711">₹500</text>
+      <line x1="14" y1="104" x2="98" y2="104" stroke="#6E5847" stroke-width="3" stroke-linecap="round"/>
+      <text x="112" y="108" font-family="ui-monospace, Menlo, monospace" font-size="12" font-weight="700" fill="#261711">₹150</text>
+      <rect x="14" y="124" width="128" height="20" rx="5" fill="#FDE68A"/>
+      <text x="22" y="138" font-family="ui-monospace, Menlo, monospace" font-size="9.5" font-weight="700" fill="#261711">PHOTO + VOICE NOTE</text>
+    </g>
+  </g>
+
+  <!-- Central Floating Dual-Reader Prism / Check Cube -->
+  <g class="float-mid">
+    <circle cx="888" cy="215" r="56" fill="none" stroke="#F5A511" stroke-width="1.2" stroke-opacity="0.35" class="pulse-ring"/>
+    <g transform="translate(830, 148)" filter="url(#cardShadow)">
+      <!-- Isometric 3D cube -->
+      <polygon points="58,0 116,32 58,64 0,32" fill="#F5B316" fill-opacity="0.92" stroke="#261711" stroke-width="2"/>
+      <polygon points="0,32 58,64 58,128 0,96" fill="#C2410C" stroke="#261711" stroke-width="2"/>
+      <polygon points="58,64 116,32 116,96 58,128" fill="#115E59" stroke="#261711" stroke-width="2"/>
+      <!-- Inner check glyph -->
+      <text x="58" y="37" text-anchor="middle" font-family="ui-monospace, Menlo, monospace" font-size="10.5" font-weight="800" fill="#261711">2x AI</text>
+      <text x="29" y="83" text-anchor="middle" font-family="ui-monospace, Menlo, monospace" font-size="9.5" font-weight="700" fill="#FFF7E6">RAW</text>
+      <text x="87" y="83" text-anchor="middle" font-family="ui-monospace, Menlo, monospace" font-size="9.5" font-weight="700" fill="#CCFBF1">PUB</text>
+    </g>
+  </g>
+
+  <!-- Floating 3D MCP / Provenance Card (Front Right) -->
+  <g class="float-fast" filter="url(#cardShadow)">
+    <g transform="translate(964, 152) skewY(8)">
+      <!-- Extrusion -->
+      <path d="M 6 126 L 182 126 L 190 134 L 14 134 Z" fill="#0D9488"/>
+      <path d="M 182 0 L 190 8 L 190 134 L 182 126 Z" fill="#2DD4BF"/>
+      <!-- Glass face -->
+      <rect x="0" y="0" width="182" height="126" rx="10" fill="#1B110D" stroke="#2DD4BF" stroke-width="1.8"/>
+      <rect x="12" y="12" width="76" height="18" rx="4" fill="#134E4A"/>
+      <text x="20" y="24.5" font-family="ui-monospace, Menlo, monospace" font-size="9.5" font-weight="700" fill="#5EEAD4">POST /mcp</text>
+      <circle cx="164" cy="21" r="4.5" fill="#4ADE80" class="blink"/>
+      <text x="14" y="52" font-family="ui-monospace, Menlo, monospace" font-size="11" font-weight="700" fill="#FFF7E6">find_shops()</text>
+      <text x="14" y="70" font-family="ui-monospace, Menlo, monospace" font-size="10" fill="#F5B316">Sat 6pm · &lt; ₹400</text>
+      <rect x="12" y="84" width="158" height="28" rx="6" fill="url(#badgeGreen)" stroke="#4ADE80" stroke-opacity="0.55" stroke-width="1"/>
+      <text x="22" y="102" font-family="ui-monospace, Menlo, monospace" font-size="9.8" font-weight="700" fill="#DCFCE7">✓ 10/10 · DATED · A1</text>
+    </g>
+  </g>
+
+  <!-- Floating Owner Reply Chip -->
+  <g class="float-mid" transform="translate(760, 314)" filter="url(#cardShadow)">
+    <rect x="0" y="0" width="166" height="44" rx="12" fill="#0B5C4B" stroke="#6EE7A8" stroke-opacity="0.6" stroke-width="1.5"/>
+    <text x="16" y="18" font-family="ui-monospace, Menlo, monospace" font-size="9" fill="#A7F3D0">OWNER REPLY</text>
+    <text x="16" y="34" font-family="-apple-system, 'Segoe UI', Arial, sans-serif" font-size="13.5" font-weight="700" fill="#FFFFFF">"A1 yes" · Confirmed</text>
+  </g>
+
+  <!-- Left 3D Painted Signboard Title Block -->
+  <g transform="translate(56, 98)">
+    <!-- Hard marigold extrusion behind headline -->
+    <text x="4" y="92" font-family="Georgia, 'Times New Roman', serif" font-size="88" font-weight="700" fill="#C2410C" opacity="0.55" letter-spacing="-1">Signboard</text>
+    <text x="2" y="90" font-family="Georgia, 'Times New Roman', serif" font-size="88" font-weight="700" fill="#F5A511" opacity="0.7" letter-spacing="-1">Signboard</text>
+    <text x="0" y="88" font-family="Georgia, 'Times New Roman', serif" font-size="88" font-weight="700" fill="#FFF7E6" letter-spacing="-1">Signboard</text>
+    <!-- 2.0 brass plate -->
+    <g transform="translate(426, 28)">
+      <rect x="3" y="3" width="66" height="34" rx="8" fill="#C2410C"/>
+      <rect x="0" y="0" width="66" height="34" rx="8" fill="#F5B316" stroke="#261711" stroke-width="2"/>
+      <text x="33" y="23" text-anchor="middle" font-family="ui-monospace, Menlo, monospace" font-size="18" font-weight="800" fill="#261711">2.0</text>
+    </g>
+  </g>
+
+  <!-- Saffron Rule -->
+  <rect x="56" y="206" width="470" height="4" rx="2" fill="#E0561B" class="shimmer"/>
+
+  <!-- Tagline -->
+  <text x="56" y="246" font-family="-apple-system, 'Segoe UI', Arial, sans-serif" font-size="22" font-weight="600" fill="#FCEFE3">
+    One photo and a voice note become
+  </text>
+  <text x="56" y="276" font-family="-apple-system, 'Segoe UI', Arial, sans-serif" font-size="22" font-weight="700" fill="#F5B316">
+    prices and rules that AI can trust.
+  </text>
+  <text x="56" y="310" font-family="ui-monospace, Menlo, Consolas, monospace" font-size="13" fill="#CDB3A1">
+    Checked independently · Approved by owner · Dated on every surface
+  </text>
+
+  <!-- Bottom Floating Feature Pills -->
+  <g transform="translate(56, 344)">
+    <rect x="0" y="0" width="142" height="34" rx="8" fill="url(#cardGlass)" stroke="#F5A511" stroke-opacity="0.45"/>
+    <text x="71" y="21.5" text-anchor="middle" font-family="ui-monospace, Menlo, monospace" font-size="11.5" font-weight="600" fill="#FFD27A">2-Reader Check</text>
+
+    <rect x="154" y="0" width="136" height="34" rx="8" fill="url(#cardGlass)" stroke="#E0561B" stroke-opacity="0.5"/>
+    <text x="222" y="21.5" text-anchor="middle" font-family="ui-monospace, Menlo, monospace" font-size="11.5" font-weight="600" fill="#FDBA74">Hinglish Voice</text>
+
+    <rect x="302" y="0" width="134" height="34" rx="8" fill="url(#cardGlass)" stroke="#2DD4BF" stroke-opacity="0.45"/>
+    <text x="369" y="21.5" text-anchor="middle" font-family="ui-monospace, Menlo, monospace" font-size="11.5" font-weight="600" fill="#5EEAD4">Unified /mcp</text>
+
+    <rect x="448" y="0" width="114" height="34" rx="8" fill="url(#cardGlass)" stroke="#4ADE80" stroke-opacity="0.45"/>
+    <text x="505" y="21.5" text-anchor="middle" font-family="ui-monospace, Menlo, monospace" font-size="11.5" font-weight="600" fill="#86EFAC">33/33 Tests</text>
+  </g>
+</svg>
