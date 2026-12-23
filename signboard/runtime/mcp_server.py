@@ -258,10 +258,25 @@ def _resolve_when(when_raw: str, *, now: datetime | None = None) -> datetime:
     if day_kind is None and hh_mm is None:
         raise ValueError(f"Invalid 'when' datetime '{when_raw}'")
 
+    if day_kind is not None and hh_mm is None:
+        m_bare = re.search(r"\b(\d{1,2})\b", text)
+        if m_bare:
+            bare_h = int(m_bare.group(1))
+            if 1 <= bare_h <= 12:
+                raise ValueError(
+                    f"Ambiguous time '{when_raw}': please specify e.g. '6pm' or an ISO datetime."
+                )
+            raise ValueError(
+                f"Invalid 'when' time '{when_raw}': please specify e.g. '6pm' or an ISO datetime."
+            )
+
     if day_kind == "today":
         if hh_mm is not None:
             hh, mm = hh_mm
-            return datetime(cur.year, cur.month, cur.day, hh, mm, tzinfo=IST)
+            dt = datetime(cur.year, cur.month, cur.day, hh, mm, tzinfo=IST)
+            if dt <= cur:
+                raise ValueError(f"Invalid 'when' datetime '{when_raw}': requested time is in the past.")
+            return dt
         if cur.hour < 15:
             return datetime(cur.year, cur.month, cur.day, 15, 0, tzinfo=IST)
         if cur.hour < 18:
@@ -304,10 +319,10 @@ def _execute_find_shops(store: RuntimeStore, args: dict[str, Any]) -> dict[str, 
     if when_raw:
         try:
             when_dt = _resolve_when(when_raw)
-        except ValueError:
+        except ValueError as exc:
             return {
                 "ok": False,
-                "error": f"Invalid 'when' datetime '{when_raw}'",
+                "error": str(exc),
                 "resolved_when": None,
                 "matching_shops": [],
                 "skipped_shops": [],

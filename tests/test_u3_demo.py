@@ -860,3 +860,82 @@ def test_1_eq_abc_rejected_and_rule_answers_update_published_rule_not_price(
     assert "close at 9pm" in seen_rules_gen[-1]
     llms = rt_client.get("/s/shree-salon/llms.txt").text
     assert "Hours: 10:00 to 21:00 IST" in llms
+
+
+def test_find_shops_when_weekday_abbrev_ambiguous_hour_and_past_today(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import json
+    from datetime import datetime
+    from signboard import reset_demo
+    from signboard.runtime import mcp_server
+    from signboard.runtime.store import IST
+
+    # Wed 2026-12-23 19:00 IST (so 'today 6pm' is in the past)
+    ref_now = datetime(2026, 12, 23, 19, 0, tzinfo=IST)
+
+    # Weekday abbreviations accepted
+    assert mcp_server._resolve_when("sat 6pm", now=ref_now).isoformat() == "2026-12-26T18:00:00+05:30"
+    assert mcp_server._resolve_when("mon 10am", now=ref_now).isoformat() == "2026-12-28T10:00:00+05:30"
+    assert mcp_server._resolve_when("thu 18:30", now=ref_now).isoformat() == "2026-12-24T18:30:00+05:30"
+    assert mcp_server._resolve_when("sun afternoon", now=ref_now).isoformat() == "2026-12-27T15:00:00+05:30"
+
+    # Bare hour 1-11 after a weekday -> error asking for '6pm' or ISO datetime
+    for bad in ("sat 6", "mon 9", "fri 11"):
+        with pytest.raises(ValueError) as exc_info:
+            mcp_server._resolve_when(bad, now=ref_now)
+        msg = str(exc_info.value)
+        assert "6pm" in msg and "ISO" in msg
+
+    # 'today 6pm' in the past -> error rather than past time
+    with pytest.raises(ValueError) as past_exc:
+        mcp_server._resolve_when("today 6pm", now=ref_now)
+    assert "past" in str(past_exc.value).lower()
+
+    # End-to-end via MCP find_shops
+    monkeypatch.setenv("RUNTIME_TOKEN", "when-u3-tok")
+    monkeypatch.delenv("HUB_URL", raising=False)
+    monkeypatch.setattr(mcp_server, "now_ist", lambda: ref_now)
+    reset_demo.reset_local_demo(db_path=tmp_path / "demo.db", shops_dir=tmp_path / "shops")
+    rt_app = create_runtime_app(db_path=tmp_path / "demo.db", shops_dir=tmp_path / "shops")
+    client = TestClient(rt_app)
+
+    res_ambig = client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": {"name": "find_shops", "arguments": {"area": "Indiranagar", "when": "sat 6"}},
+        },
+    ).json()
+    p_ambig = json.loads(res_ambig["result"]["content"][0]["text"])
+    assert p_ambig["ok"] is False
+    assert "6pm" in p_ambig["error"] and "ISO" in p_ambig["error"]
+
+    res_past = client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {"name": "find_shops", "arguments": {"area": "Indiranagar", "when": "today 6pm"}},
+        },
+    ).json()
+    p_past = json.loads(res_past["result"]["content"][0]["text"])
+    assert p_past["ok"] is False
+    assert "past" in p_past["error"].lower()
+
+    res_ok = client.post(
+        "/mcp",
+        json={
+            "jsonrpc": "2.0",
+            "id": 3,
+            "method": "tools/call",
+            "params": {"name": "find_shops", "arguments": {"area": "Indiranagar", "service": "haircut", "max_price": 400, "when": "sat 6pm"}},
+        },
+    ).json()
+    p_ok = json.loads(res_ok["result"]["content"][0]["text"])
+    assert p_ok["ok"] is True
+    assert p_ok["resolved_when"] == "2026-12-26T18:00:00+05:30"
