@@ -20,12 +20,13 @@ from fastapi import BackgroundTasks, FastAPI, File, Form, Header, HTTPException,
 from fastapi.responses import FileResponse, HTMLResponse, PlainTextResponse, StreamingResponse
 
 from signboard import caller_agent, state
-from signboard.config import FAVICON_SVG, PROJECT_ROOT, get_settings
+from signboard.config import FAVICON_SVG, PROJECT_ROOT, configure_utf8_stdio, get_settings
 from signboard.hub.conversation import ConversationEngine
 from signboard.hub import whatsapp
 from signboard.hub.whatsapp import HubEventBus
 from signboard.models import ShopSpec, StagingReport
 
+configure_utf8_stdio()
 logger = logging.getLogger(__name__)
 
 IST = timezone(timedelta(hours=5, minutes=30))

@@ -12,8 +12,10 @@ from fastapi import FastAPI, Form, Header, HTTPException, Request, Response
 from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from pydantic import BaseModel
 
-from signboard.config import FAVICON_SVG, get_settings
+from signboard.config import FAVICON_SVG, configure_utf8_stdio, get_settings
 from signboard.models import ShopSpec
+
+configure_utf8_stdio()
 from signboard.rules_gen import UnsafeRulesError, validate_rules_ast
 from signboard.runtime import notify, rules_worker
 from signboard.runtime.mcp_server import (

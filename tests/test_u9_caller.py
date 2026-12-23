@@ -233,3 +233,122 @@ def test_u9_item1_caller_root_mcp_find_shops_and_phone_injection(
     finally:
         server.should_exit = True
         thread.join(timeout=3.0)
+
+
+def test_u9_item2_cp1252_stdout_and_entry_point_utf8_reconfigure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import io
+    import subprocess
+    import sys
+
+    from signboard.config import safe_print
+
+    # 1. safe_print & caller_agent never crash on a strict cp1252 stdout/stderr even with ₹ (\u20b9) & emojis
+    raw_out = io.BytesIO()
+    raw_err = io.BytesIO()
+    cp_out = io.TextIOWrapper(raw_out, encoding="cp1252", errors="strict")
+    cp_err = io.TextIOWrapper(raw_err, encoding="cp1252", errors="strict")
+    monkeypatch.setattr(sys, "stdout", cp_out)
+    monkeypatch.setattr(sys, "stderr", cp_err)
+
+    safe_print("Quote: ₹300 ✅")
+    safe_print("Error: ₹420 ⚠️", file=sys.stderr)
+    cp_out.flush()
+    cp_err.flush()
+    assert b"Quote: ?300 ?" in raw_out.getvalue()
+    assert b"Error: ?420 ?" in raw_err.getvalue()
+
+    # 2. caller_agent.run_caller printing a find_shops result with ₹ on cp1252 stdout does not crash
+    reset_demo.reset_local_demo(db_path=tmp_path / "rt.db", shops_dir=tmp_path / "rt_shops")
+    rt_app = create_runtime_app(db_path=tmp_path / "rt.db", shops_dir=tmp_path / "rt_shops")
+    port = _free_port()
+    server = uvicorn.Server(uvicorn.Config(rt_app, host="127.0.0.1", port=port, log_level="warning"))
+    thread = threading.Thread(target=server.run, daemon=True)
+    thread.start()
+    base_url = f"http://127.0.0.1:{port}"
+    for _ in range(50):
+        try:
+            if httpx.get(f"{base_url}/health", timeout=0.5).status_code == 200:
+                break
+        except Exception:
+            time.sleep(0.05)
+
+    try:
+        monkeypatch.setattr(
+            caller_agent,
+            "_cached_tool_step",
+            lambda **kw: (_ for _ in ()).throw(caller_agent.LLMUnavailable("keyless")),
+        )
+
+        def _confirm_soon() -> None:
+            with httpx.Client(timeout=5.0) as c:
+                for _ in range(80):
+                    try:
+                        bks = c.get(
+                            f"{base_url}/internal/bookings?status=pending",
+                            headers={"X-Runtime-Token": "signboard-dev-token"},
+                        ).json()["bookings"]
+                        if bks:
+                            c.post(
+                                f"{base_url}/internal/bookings/{bks[0]['id']}/decision",
+                                json={"decision": "confirm"},
+                                headers={"X-Runtime-Token": "signboard-dev-token"},
+                            ).raise_for_status()
+                            return
+                    except httpx.HTTPError:
+                        return
+                    time.sleep(0.1)
+
+        monkeypatch.setenv("RUNTIME_TOKEN", "signboard-dev-token")
+        t = threading.Thread(target=_confirm_soon, daemon=True)
+        t.start()
+        res = caller_agent.run_caller(
+            need=_next_open_need(),
+            mcp_url=f"{base_url}/mcp",
+            customer_name="Rohan",
+            customer_phone="+910000000001",
+            poll_interval_s=0.2,
+            max_wait_s=15.0,
+            use_cache=False,
+        )
+        t.join(timeout=2.0)
+        assert res["status"] == "confirmed"
+        cp_out.flush()
+        assert b"find_shops" in raw_out.getvalue()
+    finally:
+        server.should_exit = True
+        thread.join(timeout=3.0)
+
+    # 3. Hub, Runtime, and run_local reconfigure stdout/stderr to UTF-8 at process start even if started with cp1252
+    import os
+
+    sub_env = os.environ.copy()
+    sub_env["PYTHONIOENCODING"] = "cp1252:strict"
+    sub_env["SIGNBOARD_SKIP_DOTENV"] = "1"
+    sub_env["SIGNBOARD_DATA_DIR"] = str(tmp_path / "subdata")
+
+    for mod in ("signboard.hub.app", "signboard.runtime.app"):
+        proc = subprocess.run(
+            [
+                sys.executable,
+                "-c",
+                f"import sys, {mod}; print(sys.stdout.encoding, sys.stderr.encoding, '₹300'); print('₹400', file=sys.stderr)",
+            ],
+            env=sub_env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15.0,
+        )
+        assert proc.returncode == 0, proc.stderr
+        assert "utf-8 utf-8 ₹300" in proc.stdout.lower()
+        assert "₹400" in proc.stderr
+
+    # 4. scripts/run_local.py sets PYTHONIOENCODING/PYTHONUTF8 and reconfigures stdio
+    run_local_src = (Path(__file__).resolve().parent.parent / "scripts" / "run_local.py").read_text(encoding="utf-8")
+    assert "configure_utf8_stdio" in run_local_src
+    assert "PYTHONIOENCODING" in run_local_src
+    assert "PYTHONUTF8" in run_local_src
+

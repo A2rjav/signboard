@@ -15,7 +15,7 @@ from pathlib import Path
 import httpx
 
 from signboard.caller_agent import run_caller
-from signboard.config import PROJECT_ROOT
+from signboard.config import PROJECT_ROOT, configure_utf8_stdio, safe_print
 from signboard.runtime.store import IST
 
 
@@ -70,6 +70,8 @@ def run_demo() -> None:
         env["RUNTIME_URL"] = rt_url
         env["PUBLIC_BASE_URL"] = rt_url
         env["HUB_URL"] = hub_url
+        env.setdefault("PYTHONIOENCODING", "utf-8:replace")
+        env.setdefault("PYTHONUTF8", "1")
 
         rt_proc = subprocess.Popen(
             [
@@ -109,11 +111,11 @@ def run_demo() -> None:
         try:
             _wait_ready(rt_url)
             _wait_ready(hub_url)
-            print(f"[E2E] Runtime live at {rt_url}, Hub live at {hub_url}")
+            safe_print(f"[E2E] Runtime live at {rt_url}, Hub live at {hub_url}")
 
             with httpx.Client(timeout=180.0) as client:
                 # 1. Owner sends price list photo
-                print("[E2E] Step 1: Owner sends photo demo/shree_salon.png...")
+                safe_print("[E2E] Step 1: Owner sends photo demo/shree_salon.png...")
                 with png_path.open("rb") as f:
                     r1 = client.post(
                         f"{hub_url}/api/mirror/send",
@@ -122,40 +124,40 @@ def run_demo() -> None:
                     )
                 r1.raise_for_status()
                 d1 = r1.json()
-                print(f"[E2E] Reading (state={d1['state']}):\n{d1['replies'][0]}\n")
+                safe_print(f"[E2E] Reading (state={d1['state']}):\n{d1['replies'][0]}\n")
                 if not d1["spec"].get("is_demo"):
                     raise RuntimeError("Expected demo shop spec to have is_demo=True")
                 slug = d1["spec"]["slug"]
 
                 # 2. Owner replies 1 to approve reading
-                print("[E2E] Step 2: Owner replies '1' to approve reading...")
+                safe_print("[E2E] Step 2: Owner replies '1' to approve reading...")
                 r2 = client.post(
                     f"{hub_url}/api/mirror/send",
                     data={"owner_id": "shree-owner", "text": "1"},
                 )
                 r2.raise_for_status()
-                print(f"[E2E] Hub reply: {r2.json()['replies'][0]}\n")
+                safe_print(f"[E2E] Hub reply: {r2.json()['replies'][0]}\n")
 
                 # 3. Owner sends rules -> rules_gen -> staging -> (questions or live)
                 rules_msg = "Tuesday closed, after 7pm ₹50 extra, 2 chairs"
-                print(f"[E2E] Step 3: Owner sends rules: {rules_msg!r}...")
+                safe_print(f"[E2E] Step 3: Owner sends rules: {rules_msg!r}...")
                 r3 = client.post(
                     f"{hub_url}/api/mirror/send",
                     data={"owner_id": "shree-owner", "text": rules_msg},
                 )
                 r3.raise_for_status()
                 d3 = r3.json()
-                print(f"[E2E] Hub reply (state={d3['state']}):\n{d3['replies'][0]}\n")
+                safe_print(f"[E2E] Hub reply (state={d3['state']}):\n{d3['replies'][0]}\n")
 
                 if d3["state"] == "answering_questions":
-                    print("[E2E] Step 3b: Owner skips/answers clarifying questions...")
+                    safe_print("[E2E] Step 3b: Owner skips/answers clarifying questions...")
                     r3b = client.post(
                         f"{hub_url}/api/mirror/send",
                         data={"owner_id": "shree-owner", "text": "0"},
                     )
                     r3b.raise_for_status()
                     d3 = r3b.json()
-                    print(f"[E2E] Hub reply (state={d3['state']}):\n{d3['replies'][0]}\n")
+                    safe_print(f"[E2E] Hub reply (state={d3['state']}):\n{d3['replies'][0]}\n")
 
                 if d3["state"] != "live":
                     raise RuntimeError(f"Expected state 'live', got {d3['state']}")
@@ -191,7 +193,7 @@ def run_demo() -> None:
                 # Verify staging report from pipeline state
                 state_snap = client.get(f"{hub_url}/api/state").json()
                 staging_info = state_snap["pipeline"]["stages"].get("staging", {})
-                print(
+                safe_print(
                     f"[E2E] Staging summary: provider={staging_info.get('provider')}, "
                     f"checks={len(staging_info.get('checks', []))}, "
                     f"failures={len(staging_info.get('failures', []))}"
@@ -232,13 +234,13 @@ def run_demo() -> None:
                 if not booking_arrived:
                     raise RuntimeError(f"Caller agent did not produce a pending booking: {caller_holder}")
 
-                print("[E2E] Step 5: Owner replies '1' to confirm booking...")
+                safe_print("[E2E] Step 5: Owner replies '1' to confirm booking...")
                 r4 = client.post(
                     f"{hub_url}/api/mirror/send",
                     data={"owner_id": "shree-owner", "text": "1"},
                 )
                 r4.raise_for_status()
-                print(f"[E2E] Hub reply: {r4.json()['replies'][0]}")
+                safe_print(f"[E2E] Hub reply: {r4.json()['replies'][0]}")
 
                 t.join(timeout=15.0)
                 if "error" in caller_holder:
@@ -248,7 +250,7 @@ def run_demo() -> None:
                 if not isinstance(final, dict) or final.get("status") != "confirmed":
                     raise RuntimeError(f"Expected confirmed booking, got: {final}")
 
-                print(f"\n[E2E] SUCCESS ✅ Booking {final['booking_id']} confirmed at ₹{final['quote_inr']}!")
+                safe_print(f"\n[E2E] SUCCESS ✅ Booking {final['booking_id']} confirmed at ₹{final['quote_inr']}!")
         finally:
             for p in (hub_proc, rt_proc):
                 p.terminate()
@@ -259,6 +261,5 @@ def run_demo() -> None:
 
 
 if __name__ == "__main__":
-    import sys as _sys
-    _sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    configure_utf8_stdio()
     run_demo()

@@ -9,7 +9,7 @@ from pathlib import Path
 import httpx
 
 from signboard import state
-from signboard.config import get_settings
+from signboard.config import configure_utf8_stdio, get_settings, safe_print
 from signboard.demo_shops import get_demo_shop_bundles
 from signboard.runtime.store import RuntimeStore
 
@@ -84,11 +84,10 @@ def main() -> int:
         )
     else:
         res = reset_local_demo()
-    print(f"Demo reset complete: {len(res['seeded_shops'])} shops ready ({', '.join(res['seeded_shops'])}).")
+    safe_print(f"Demo reset complete: {len(res['seeded_shops'])} shops ready ({', '.join(res['seeded_shops'])}).")
     return 0
 
 
 if __name__ == "__main__":
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    configure_utf8_stdio()
     raise SystemExit(main())

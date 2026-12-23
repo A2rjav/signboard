@@ -1,11 +1,19 @@
 """Render docs/submission/cover_src.html to docs/submission/cover.png at 1280x720."""
 
+import sys
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
+ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from signboard.config import configure_utf8_stdio, safe_print
+
 
 def main() -> None:
-    repo_root = Path(__file__).resolve().parent.parent
+    configure_utf8_stdio()
+    repo_root = ROOT
     src_html = repo_root / "docs" / "submission" / "cover_src.html"
     out_png = repo_root / "docs" / "submission" / "cover.png"
 
@@ -22,8 +30,9 @@ def main() -> None:
         finally:
             browser.close()
 
-    print(f"Rendered {out_png}")
+    safe_print(f"Rendered {out_png}")
 
 
 if __name__ == "__main__":
+    configure_utf8_stdio()
     main()

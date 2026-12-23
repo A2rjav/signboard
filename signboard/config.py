@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import os
+import sys
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Any
 
 from dotenv import load_dotenv
 
@@ -31,6 +33,43 @@ def _load_env() -> None:
 
 
 _load_env()
+
+
+def configure_utf8_stdio() -> None:
+    """Reconfigure stdout and stderr to UTF-8 with replacement on unencodable characters."""
+    for stream_name in ("stdout", "stderr"):
+        stream = getattr(sys, stream_name, None)
+        reconfig = getattr(stream, "reconfigure", None)
+        if callable(reconfig):
+            try:
+                reconfig(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
+def safe_print(
+    *args: Any,
+    sep: str = " ",
+    end: str = "\n",
+    file: Any = None,
+    flush: bool = False,
+) -> None:
+    """Write text to stdout/file without crashing on non-UTF-8 (e.g. Windows cp1252) consoles."""
+    target = sys.stdout if file is None else file
+    if target is None:
+        return
+    text = sep.join(str(a) for a in args) + end
+    try:
+        target.write(text)
+    except UnicodeEncodeError:
+        enc = getattr(target, "encoding", None) or "ascii"
+        safe_text = text.encode(enc, errors="replace").decode(enc, errors="replace")
+        target.write(safe_text)
+    if flush:
+        try:
+            target.flush()
+        except Exception:
+            pass
 
 
 @dataclass(frozen=True)

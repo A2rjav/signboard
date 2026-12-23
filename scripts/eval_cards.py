@@ -42,6 +42,7 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from signboard import extract, readback, rules_gen
+from signboard.config import configure_utf8_stdio, safe_print
 from signboard.models import ReadbackAnswer, ReadbackQuestion
 
 
@@ -193,7 +194,7 @@ def main() -> int:
 
     manifest_path = Path(args.manifest)
     if not manifest_path.is_file():
-        print(f"Manifest not found: {manifest_path}", file=sys.stderr)
+        safe_print(f"Manifest not found: {manifest_path}", file=sys.stderr)
         return 1
 
     out_dir = Path(args.out)
@@ -212,11 +213,10 @@ def main() -> int:
     (out_dir / "results.json").write_text(json.dumps(summary, indent=2, ensure_ascii=False), encoding="utf-8")
     md = render_markdown_table(summary)
     (out_dir / "results.md").write_text(md, encoding="utf-8")
-    print(md)
+    safe_print(md)
     return 0
 
 
 if __name__ == "__main__":
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    configure_utf8_stdio()
     raise SystemExit(main())

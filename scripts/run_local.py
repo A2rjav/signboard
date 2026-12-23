@@ -10,9 +10,14 @@ import time
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from signboard.config import configure_utf8_stdio, safe_print
 
 
 def main() -> None:
+    configure_utf8_stdio()
     env = os.environ.copy()
     hub_host = env.get("HUB_HOST", "127.0.0.1")
     hub_port = env.get("HUB_PORT", "8800")
@@ -23,6 +28,8 @@ def main() -> None:
     env.setdefault("RUNTIME_URL", f"http://{rt_host}:{rt_port}")
     env.setdefault("PUBLIC_BASE_URL", f"http://{rt_host}:{rt_port}")
     env.setdefault("RUNTIME_TOKEN", "signboard-dev-token")
+    env.setdefault("PYTHONIOENCODING", "utf-8:replace")
+    env.setdefault("PYTHONUTF8", "1")
 
     rt_proc = subprocess.Popen(
         [
@@ -53,9 +60,9 @@ def main() -> None:
         env=env,
     )
 
-    print(f"Signboard Hub running at http://{hub_host}:{hub_port}")
-    print(f"Signboard Runtime running at http://{rt_host}:{rt_port}")
-    print("Press Ctrl+C to stop both servers.")
+    safe_print(f"Signboard Hub running at http://{hub_host}:{hub_port}")
+    safe_print(f"Signboard Runtime running at http://{rt_host}:{rt_port}")
+    safe_print("Press Ctrl+C to stop both servers.")
 
     def _shutdown(*_args) -> None:
         for p in (hub_proc, rt_proc):
@@ -79,6 +86,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    import sys as _sys
-    _sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    configure_utf8_stdio()
     main()

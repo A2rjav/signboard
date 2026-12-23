@@ -1,14 +1,21 @@
 """Export docs/submission/slides.html to a 1920x1080 PDF via system Chrome."""
 
+import sys
 from pathlib import Path
 from playwright.sync_api import sync_playwright
 
 ROOT = Path(__file__).resolve().parent.parent
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from signboard.config import configure_utf8_stdio, safe_print
+
 SLIDES_HTML = ROOT / "docs" / "submission" / "slides.html"
 SLIDES_PDF = ROOT / "docs" / "submission" / "slides.pdf"
 
 
 def main() -> None:
+    configure_utf8_stdio()
     if not SLIDES_HTML.exists():
         raise FileNotFoundError(f"Missing slides HTML: {SLIDES_HTML}")
 
@@ -33,8 +40,9 @@ def main() -> None:
         finally:
             browser.close()
 
-    print(f"Exported {SLIDES_PDF}")
+    safe_print(f"Exported {SLIDES_PDF}")
 
 
 if __name__ == "__main__":
+    configure_utf8_stdio()
     main()

@@ -15,12 +15,12 @@ import time
 import httpx
 from dotenv import load_dotenv
 
+from signboard.config import configure_utf8_stdio, safe_print
 from signboard.staging import sandcovery
 
 
 def main() -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    configure_utf8_stdio()
 
     load_dotenv()
     parser = argparse.ArgumentParser(description="Smoke-check Sandcovery adapter")
@@ -32,19 +32,19 @@ def main() -> int:
     args = parser.parse_args()
     timings: dict[str, float] = {}
 
-    print("=== Sandcovery Public Route Preview (:fastest, 2x4 linux) ===")
+    safe_print("=== Sandcovery Public Route Preview (:fastest, 2x4 linux) ===")
     try:
         t0 = time.monotonic()
         rp = sandcovery.preview_route(os_name="linux", route="fastest", size="2x4")
         timings["route_preview_s"] = round(time.monotonic() - t0, 3)
-        print(f"slug={rp.get('slug')} proof={rp.get('proof')} timing={timings['route_preview_s']}s")
+        safe_print(f"slug={rp.get('slug')} proof={rp.get('proof')} timing={timings['route_preview_s']}s")
         for c in rp.get("candidates", [])[:3]:
-            print(
+            safe_print(
                 f"  - {c.get('provider')} ({c.get('name')}): "
                 f"latency_ms={c.get('latency_ms')} price_micros={c.get('price_micros')} uptime={c.get('uptime')}"
             )
     except sandcovery.SandcoveryError as exc:
-        print(f"Route preview failed: {exc}")
+        safe_print(f"Route preview failed: {exc}")
 
     api_key = (os.environ.get("SANDCOVERY_API_KEY") or "").strip()
     if not api_key and args.accountless:
@@ -53,13 +53,13 @@ def main() -> int:
             api_key, trial_info, created = sandcovery.get_or_provision_accountless_key()
             timings["accountless_s"] = round(time.monotonic() - t0, 3)
             action = "Provisioned new" if created else "Reused stored"
-            print(
+            safe_print(
                 f"\n=== Sandcovery Accountless Trial ===\n"
                 f"{action} trial org={trial_info.get('organization_id')} "
                 f"expires_at={trial_info.get('expires_at')} (stored in data/state.json, key redacted)"
             )
         except sandcovery.SandcoveryError as exc:
-            print(f"\nAccountless provisioning failed: {exc}")
+            safe_print(f"\nAccountless provisioning failed: {exc}")
             return 1
     elif not api_key:
         from signboard.state import load_state
@@ -69,15 +69,15 @@ def main() -> int:
             api_key = stored_key
 
     if not api_key:
-        print("\n=== Sandcovery Auth Missing ===")
-        print("Needed: SANDCOVERY_API_KEY in .env (starts with ak_...) or run with --accountless")
-        print("Where to get it:")
-        print("  1. Dashboard: https://www.sandcovery.com/app -> API Keys -> Create API Key")
-        print("  2. Or accountless trial: python -m signboard.check_sandcovery --accountless")
-        print("Skipping live sandbox create/exec/preview/destroy check.")
+        safe_print("\n=== Sandcovery Auth Missing ===")
+        safe_print("Needed: SANDCOVERY_API_KEY in .env (starts with ak_...) or run with --accountless")
+        safe_print("Where to get it:")
+        safe_print("  1. Dashboard: https://www.sandcovery.com/app -> API Keys -> Create API Key")
+        safe_print("  2. Or accountless trial: python -m signboard.check_sandcovery --accountless")
+        safe_print("Skipping live sandbox create/exec/preview/destroy check.")
         return 1
 
-    print("\n=== Sandcovery Live Sandbox Check ===")
+    safe_print("\n=== Sandcovery Live Sandbox Check ===")
     spec: dict[str, object] = {
         "slug": "sandcovery/2x4:fastest",
         "slugs": ["sandcovery/2x4:fastest", "sandcovery/2x4:cheapest", "sandcovery/1x2:cheapest"],
@@ -90,7 +90,7 @@ def main() -> int:
         t0 = time.monotonic()
         est = sandcovery.estimate_cost(api_key, spec)
         timings["estimate_s"] = round(time.monotonic() - t0, 3)
-        print(f"estimate candidates={len(est.get('data', []))} ({timings['estimate_s']}s)")
+        safe_print(f"estimate candidates={len(est.get('data', []))} ({timings['estimate_s']}s)")
 
         t0 = time.monotonic()
         try:
@@ -107,7 +107,7 @@ def main() -> int:
         sandbox_id = str(sbx["id"])
         sbx = sandcovery.wait_until_running(api_key, sbx)
         timings["create_s"] = round(time.monotonic() - t0, 3)
-        print(
+        safe_print(
             f"created id={sandbox_id} provider={sbx.get('provider')} "
             f"slug={sbx.get('slug')} attempts={len(sbx.get('attempts') or [])} ({timings['create_s']}s)"
         )
@@ -115,7 +115,7 @@ def main() -> int:
         t0 = time.monotonic()
         ex = sandcovery.exec_command(api_key, sandbox_id, 'python3 -c "print(42)"')
         timings["exec_s"] = round(time.monotonic() - t0, 3)
-        print(f"exec exit_code={ex.get('exit_code')} stdout={ex.get('stdout', '').strip()!r} ({timings['exec_s']}s)")
+        safe_print(f"exec exit_code={ex.get('exit_code')} stdout={ex.get('stdout', '').strip()!r} ({timings['exec_s']}s)")
 
         t0 = time.monotonic()
         sandcovery.exec_detached(
@@ -139,10 +139,10 @@ def main() -> int:
         with httpx.Client(timeout=10.0, follow_redirects=True) as client:
             resp = client.get(target_url, headers=headers)
         timings["preview_s"] = round(time.monotonic() - t0, 3)
-        print(f"preview_url={preview_url} status={resp.status_code} ({timings['preview_s']}s)")
+        safe_print(f"preview_url={preview_url} status={resp.status_code} ({timings['preview_s']}s)")
         return 0
     except sandcovery.SandcoveryError as exc:
-        print(f"Sandcovery live check failed: {exc}")
+        safe_print(f"Sandcovery live check failed: {exc}")
         return 1
     finally:
         if sandbox_id:
@@ -150,10 +150,10 @@ def main() -> int:
             try:
                 sandcovery.destroy_sandbox(api_key, sandbox_id)
                 timings["destroy_s"] = round(time.monotonic() - t0, 3)
-                print(f"destroyed {sandbox_id} ({timings['destroy_s']}s)")
+                safe_print(f"destroyed {sandbox_id} ({timings['destroy_s']}s)")
             except sandcovery.SandcoveryError as exc:
-                print(f"destroy failed for {sandbox_id}: {exc}")
-        print(f"timings={timings}")
+                safe_print(f"destroy failed for {sandbox_id}: {exc}")
+        safe_print(f"timings={timings}")
 
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ import httpx
 from google.genai import types
 
 from signboard import llm, state, wellknown
-from signboard.config import get_settings
+from signboard.config import configure_utf8_stdio, get_settings, safe_print
 
 IST = timezone(timedelta(hours=5, minutes=30))
 UTC = timezone.utc
@@ -239,7 +239,7 @@ def _cached_tool_step(
             break
         except Exception as exc:  # quota, overload, timeout or model mismatch: try the next model
             last_exc = exc
-            print(f"[Caller] {candidate} unavailable: {str(exc)[:120]}")
+            safe_print(f"[Caller] {candidate} unavailable: {str(exc)[:120]}")
             time.sleep(0.5)
     if response is None:
         raise LLMUnavailable(str(last_exc)[:200])
@@ -335,7 +335,7 @@ def _resolve_wellknown_mcp_url(
             if isinstance(item, dict):
                 _add("resolve", item)
     except wellknown.WellknownError as exc:
-        print(f"[Caller] Wellknown /resolve warning: {exc}")
+        safe_print(f"[Caller] Wellknown /resolve warning: {exc}")
 
     try:
         sr = wellknown.search(need, protocol="mcp", limit=20)
@@ -343,7 +343,7 @@ def _resolve_wellknown_mcp_url(
             if isinstance(item, dict):
                 _add("search", item)
     except wellknown.WellknownError as exc:
-        print(f"[Caller] Wellknown /search warning: {exc}")
+        safe_print(f"[Caller] Wellknown /search warning: {exc}")
 
     matched: list[dict[str, Any]] = []
     for cand in candidates:
@@ -382,7 +382,7 @@ def _resolve_wellknown_mcp_url(
             if (str(c.get("id") or "") in agent_ids) or (str(c.get("handle") or "") in handles)
         ]
 
-    print(f"[Caller] Wellknown discovered {len(candidates)} candidate(s):")
+    safe_print(f"[Caller] Wellknown discovered {len(candidates)} candidate(s):")
     candidate_summaries: list[dict[str, Any]] = []
     for cand in candidates:
         cid = str(cand.get("id") or "")
@@ -390,7 +390,7 @@ def _resolve_wellknown_mcp_url(
         is_ours = (cid in agent_ids) or (chandle in handles)
         marker = " [OURS]" if is_ours else ""
         ep = cand.get("primaryEndpointUrl") or cand.get("endpoint") or cand.get("mcp_url")
-        print(
+        safe_print(
             f"  - [{cand.get('_source')}] {chandle or cid} ({cid}) "
             f"status={cand.get('status')} endpoint={ep}{marker}"
         )
@@ -425,7 +425,7 @@ def _resolve_wellknown_mcp_url(
     # look up our stored handle directly via GET /agents/{handle} and verify its state record.
     for slug, info in shops_by_slug.items():
         if info.get("mcp_url") and (info.get("handle") in handles or info.get("agent_id") in agent_ids):
-            print(
+            safe_print(
                 f"[Caller] Note: Wellknown search/resolve did not yet rank newly submitted {info.get('handle')}; "
                 f"falling back to registered handle from data/state.json (slug={slug})."
             )
@@ -562,22 +562,22 @@ def _issue_two_party_receipt(
             "endpoint is not present in docs/vendor/wellknown/openapi.json."
         )
 
-    print(
+    safe_print(
         f"[Caller] Receipt hash={hash_hex[:16]}... outcome={outcome} "
         f"local_requester_sig_ok={local_req_ok} local_provider_sig_ok={local_prov_ok}"
     )
     if wk_verify:
-        print(f"[Caller] Wellknown /receipts/verify: {wk_verify}")
+        safe_print(f"[Caller] Wellknown /receipts/verify: {wk_verify}")
     if wk_submit:
-        print(f"[Caller] Wellknown /receipts created: id={wk_submit.get('id')}")
+        safe_print(f"[Caller] Wellknown /receipts created: id={wk_submit.get('id')}")
         try:
             prov_status = wellknown.status(provider_id)
             if isinstance(prov_status, dict) and "receipts" in prov_status:
-                print(f"[Caller] Wellknown provider receipt counts: {prov_status['receipts']}")
+                safe_print(f"[Caller] Wellknown provider receipt counts: {prov_status['receipts']}")
         except wellknown.WellknownError:
             pass
     if wk_note:
-        print(f"[Caller] {wk_note}")
+        safe_print(f"[Caller] {wk_note}")
 
     return {
         "hash": hash_hex,
@@ -617,8 +617,8 @@ def run_caller(
     now_str = datetime.now(IST).strftime("%Y-%m-%d %H:%M IST (%A)")
     requested_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
 
-    print(f"[Caller] Need: {need}")
-    print(f"[Caller] Connecting to MCP: {mcp_url}")
+    safe_print(f"[Caller] Need: {need}")
+    safe_print(f"[Caller] Connecting to MCP: {mcp_url}")
 
     with httpx.Client(
         timeout=20.0,
@@ -641,7 +641,7 @@ def run_caller(
         tools_res = _mcp_rpc(client, mcp_url, 2, "tools/list")
         tools = tools_res["result"]["tools"]
         tool_names = [t["name"] for t in tools]
-        print(f"[Caller] Handshake OK (protocol={proto}), discovered {len(tools)} tools: {tool_names}")
+        safe_print(f"[Caller] Handshake OK (protocol={proto}), discovered {len(tools)} tools: {tool_names}")
         _emit(
             event_cb,
             {
@@ -727,7 +727,7 @@ def run_caller(
                 except LLMUnavailable as exc:
                     planner_mode = True
                     note = "Gemini quota exhausted; continuing with the rule-based planner (same MCP tools)."
-                    print(f"[Caller] {note} ({exc})")
+                    safe_print(f"[Caller] {note} ({exc})")
                     _emit(event_cb, {"type": "planner_fallback", "message": note})
             if planner_mode:
                 nxt = _planned_call(
@@ -742,7 +742,7 @@ def run_caller(
             calls = step_data.get("calls") or []
             if not calls:
                 if step_data.get("text"):
-                    print(f"[Caller] Assistant summary: {step_data['text'].strip()}")
+                    safe_print(f"[Caller] Assistant summary: {step_data['text'].strip()}")
                 break
 
             model_parts: list[types.Part] = []
@@ -763,11 +763,11 @@ def run_caller(
                             fn_args["customer_phone"] = "+910000000001"
                     if not str(fn_args.get("agent_name") or "").strip():
                         fn_args["agent_name"] = agent_name
-                print(f"[Caller] -> Tool call: {fn_name}({json.dumps(fn_args, ensure_ascii=False)})")
+                safe_print(f"[Caller] -> Tool call: {fn_name}({json.dumps(fn_args, ensure_ascii=False)})")
                 _emit(event_cb, {"type": "tool_call", "name": fn_name, "args": fn_args})
                 req_id += 1
                 tool_out = _call_mcp_tool(client, mcp_url, req_id, fn_name, fn_args)
-                print(f"[Caller] <- Tool result: {json.dumps(tool_out, ensure_ascii=False)}")
+                safe_print(f"[Caller] <- Tool result: {json.dumps(tool_out, ensure_ascii=False)}")
                 _emit(event_cb, {"type": "tool_result", "name": fn_name, "result": tool_out})
 
                 history_trace.append({"name": fn_name, "args": fn_args, "out": tool_out})
@@ -793,7 +793,7 @@ def run_caller(
             raise RuntimeError("Caller agent did not create a booking.")
 
         booking_id = booking_result["booking_id"]
-        print(f"[Caller] Booking {booking_id} created (status={booking_result.get('status')}, quote=₹{booking_result.get('quote_inr')}). Polling status...")
+        safe_print(f"[Caller] Booking {booking_id} created (status={booking_result.get('status')}, quote=₹{booking_result.get('quote_inr')}). Polling status...")
         _emit(
             event_cb,
             {
@@ -814,9 +814,9 @@ def run_caller(
             st = _call_mcp_tool(client, mcp_url, req_id, "get_booking_status", poll_args)
             final_status = st
             status_val = st.get("status")
-            print(f"[Caller] Poll get_booking_status({booking_id}) -> {status_val}")
+            safe_print(f"[Caller] Poll get_booking_status({booking_id}) -> {status_val}")
             if status_val in ("confirmed", "declined", "expired"):
-                print(f"[Caller] Final booking status: {status_val} (₹{st.get('quote_inr')})")
+                safe_print(f"[Caller] Final booking status: {status_val} (₹{st.get('quote_inr')})")
                 _emit(
                     event_cb,
                     {
@@ -845,7 +845,7 @@ def run_caller(
                 return final_status
             time.sleep(poll_interval_s)
 
-        print(f"[Caller] Timed out waiting for owner decision. Last status: {final_status.get('status')}")
+        safe_print(f"[Caller] Timed out waiting for owner decision. Last status: {final_status.get('status')}")
         if receipt:
             completed_at = datetime.now(UTC).isoformat().replace("+00:00", "Z")
             rcpt = _issue_two_party_receipt(
@@ -894,6 +894,5 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    import sys as _sys
-    _sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    configure_utf8_stdio()
     main()

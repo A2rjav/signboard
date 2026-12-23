@@ -84,6 +84,8 @@ def call_rules(
             [sys.executable, "-I", "-c", _RUNNER_SCRIPT, str(path)],
             input=payload,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             capture_output=True,
             timeout=timeout_s,
             env=_minimal_env(),

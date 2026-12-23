@@ -13,22 +13,22 @@ import time
 import httpx
 from dotenv import load_dotenv
 
+from signboard.config import configure_utf8_stdio, safe_print
 from signboard.deploy import boxlite
 
 
 def main() -> int:
-    if hasattr(sys.stdout, "reconfigure"):
-        sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+    configure_utf8_stdio()
 
     load_dotenv()
     api_key = (os.environ.get("BOXLITE_API_KEY") or "").strip()
     if not api_key:
-        print("=== BoxLite Auth Missing ===")
-        print("Needed: BOXLITE_API_KEY in .env (starts with blk_live_...)")
-        print("Where to get it:")
-        print("  https://app.boxlite.ai -> API Keys -> Create Key")
-        print("  (REST base URL: https://api.boxlite.ai, optional override via BOXLITE_REST_URL)")
-        print("Skipping live box create/public-url check.")
+        safe_print("=== BoxLite Auth Missing ===")
+        safe_print("Needed: BOXLITE_API_KEY in .env (starts with blk_live_...)")
+        safe_print("Where to get it:")
+        safe_print("  https://app.boxlite.ai -> API Keys -> Create Key")
+        safe_print("  (REST base URL: https://api.boxlite.ai, optional override via BOXLITE_REST_URL)")
+        safe_print("Skipping live box create/public-url check.")
         return 1
 
     name = f"signboard-check-{int(time.time())}"
@@ -36,7 +36,7 @@ def main() -> int:
     try:
         info = boxlite.ensure_box(name, auto_stop_minutes=0)
         box_id = str(info.get("id") or info.get("box_id"))
-        print(f"box id={box_id} name={info.get('name', name)} auto_stop={info.get('auto_stop')}")
+        safe_print(f"box id={box_id} name={info.get('name', name)} auto_stop={info.get('auto_stop')}")
 
         boxlite.exec(
             box_id,
@@ -44,7 +44,7 @@ def main() -> int:
             wait=False,
         )
         url = boxlite.public_url(box_id, 8080)
-        print(f"public_url={url}")
+        safe_print(f"public_url={url}")
 
         # 1. Plain GET with NO X-BoxLite-Skip-Preview-Warning header
         last_err: str | None = None
@@ -64,7 +64,7 @@ def main() -> int:
                 last_err = str(exc)
             time.sleep(1.0)
         else:
-            print(f"PLAIN GET {url} failed: {last_err}")
+            safe_print(f"PLAIN GET {url} failed: {last_err}")
             return 1
 
         get_body = get_resp.text
@@ -74,13 +74,13 @@ def main() -> int:
             marker in get_body.lower()
             for marker in ("skip-preview-warning", "preview warning", "continue to preview")
         )
-        print(
+        safe_print(
             f"PLAIN GET (no skip header): status={get_resp.status_code} "
             f"server={get_server!r} "
             f"body_kind={'our_content' if is_get_our_content and not is_get_interstitial else 'preview_interstitial_or_other'}"
         )
         if not is_get_our_content or is_get_interstitial:
-            print(f"PLAIN GET unexpected body snippet: {get_body[:300]!r}")
+            safe_print(f"PLAIN GET unexpected body snippet: {get_body[:300]!r}")
             return 1
 
         # 2. Plain POST with Content-Type: application/json and NO X-BoxLite-Skip-Preview-Warning header
@@ -102,32 +102,32 @@ def main() -> int:
             marker in post_body.lower()
             for marker in ("skip-preview-warning", "preview warning", "continue to preview")
         )
-        print(
+        safe_print(
             f"PLAIN POST (Content-Type: application/json, no skip header): "
             f"status={post_resp.status_code} server={post_server!r} "
             f"body_kind={'our_backend_response' if is_post_our_backend and not is_post_interstitial else 'preview_interstitial_or_other'}"
         )
         if not is_post_our_backend or is_post_interstitial:
-            print(f"PLAIN POST unexpected body snippet: {post_body[:300]!r}")
+            safe_print(f"PLAIN POST unexpected body snippet: {post_body[:300]!r}")
             return 1
 
         try:
             auto_stop_res = boxlite.set_auto_stop(box_id, 0)
-            print(f"auto_stop_check={auto_stop_res}")
+            safe_print(f"auto_stop_check={auto_stop_res}")
         except boxlite.BoxliteError as exc:
-            print(f"auto_stop_check={exc}")
+            safe_print(f"auto_stop_check={exc}")
 
         return 0
     except boxlite.BoxliteError as exc:
-        print(f"BoxLite check failed: {exc}")
+        safe_print(f"BoxLite check failed: {exc}")
         return 1
     finally:
         if box_id:
             try:
                 boxlite.remove_box(box_id, force=True)
-                print(f"removed {box_id}")
+                safe_print(f"removed {box_id}")
             except boxlite.BoxliteError as exc:
-                print(f"cleanup failed for {box_id}: {exc}")
+                safe_print(f"cleanup failed for {box_id}: {exc}")
 
 
 if __name__ == "__main__":
