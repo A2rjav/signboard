@@ -24,6 +24,7 @@ T = TypeVar("T", bound=BaseModel)
 
 _RETRY_BACKOFFS = (2.0, 5.0, 10.0)
 _MAX_ATTEMPTS = 4
+_PRIMARY_FALLBACK_ATTEMPTS = 2
 
 
 def _is_transient_error(exc: Exception) -> bool:
@@ -122,8 +123,10 @@ def _call_gemini(
 
     last_exc: Exception | None = None
     response = None
-    for candidate in candidates:
-        for attempt in range(_MAX_ATTEMPTS):
+    has_fallback = len(candidates) > 1
+    for c_idx, candidate in enumerate(candidates):
+        max_attempts = _PRIMARY_FALLBACK_ATTEMPTS if (c_idx == 0 and has_fallback) else _MAX_ATTEMPTS
+        for attempt in range(max_attempts):
             try:
                 response = client.models.generate_content(
                     model=candidate,
@@ -138,10 +141,10 @@ def _call_gemini(
                         "Gemini transient error on %s (attempt %d/%d): %s",
                         candidate,
                         attempt + 1,
-                        _MAX_ATTEMPTS,
+                        max_attempts,
                         str(exc)[:160],
                     )
-                    if attempt < _MAX_ATTEMPTS - 1:
+                    if attempt < max_attempts - 1:
                         time.sleep(_RETRY_BACKOFFS[attempt])
                     continue
                 raise

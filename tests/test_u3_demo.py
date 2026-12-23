@@ -53,11 +53,9 @@ def test_llm_retry_backoff_and_fast_fallback(
     assert calls == [
         "gemini-primary",
         "gemini-primary",
-        "gemini-primary",
-        "gemini-primary",
         "gemini-fast",
     ]
-    assert sleeps == [2.0, 5.0, 10.0]
+    assert sleeps == [2.0]
 
     # 2. Audio / json_call_media path: TimeoutError + 429 on primary -> fallback to gemini-fast succeeds
     sleeps.clear()
@@ -84,11 +82,9 @@ def test_llm_retry_backoff_and_fast_fallback(
     assert calls == [
         "gemini-primary",
         "gemini-primary",
-        "gemini-primary",
-        "gemini-primary",
         "gemini-fast",
     ]
-    assert sleeps == [2.0, 5.0, 10.0]
+    assert sleeps == [2.0]
 
 
 def test_readback_outage_no_500_keeps_not_live_and_retry_recovers(

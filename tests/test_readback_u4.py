@@ -363,3 +363,104 @@ def test_u4_item3_owner_message_format_and_settling_paths(
     assert r_still.json()["state"] == "answering_readback"
     assert "still" in r_still.json()["replies"][0].lower()
     assert "350" in r_still.json()["replies"][0]
+
+
+def test_u4_item4_pre_readback_notice_twilio_and_simulator_and_saved_rules_prompt(
+    tmp_path: Path,
+    sample_spec: ShopSpec,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from fastapi.testclient import TestClient
+    from signboard import extract, rules_gen
+    from signboard.hub import pipeline as pipe_mod
+    from signboard.hub import whatsapp
+    from signboard.hub.app import create_hub_app
+    from signboard.models import CheckResult, ReadbackAnswer, ReadbackQuestion, StagingReport
+    from signboard.runtime.app import create_runtime_app
+    from tests.conftest import SAMPLE_RULES_SOURCE
+
+    monkeypatch.setenv("SIGNBOARD_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SIGNBOARD_SHOPS_DIR", str(tmp_path / "shops"))
+    monkeypatch.setenv("RUNTIME_TOKEN", "u4-s4-tok")
+
+    rt_app = create_runtime_app(db_path=tmp_path / "rt.db", shops_dir=tmp_path / "rt_shops")
+    rt_client = TestClient(rt_app)
+    monkeypatch.setattr(
+        pipe_mod.httpx,
+        "put",
+        lambda url, **kw: rt_client.put(url.replace("http://127.0.0.1:8801", ""), **kw),
+    )
+    monkeypatch.setattr(extract, "extract_shop_spec", lambda _img: sample_spec.model_copy(update={"owner_rules_text": ""}))
+    monkeypatch.setattr(rules_gen, "generate_rules", lambda *a, **kw: SAMPLE_RULES_SOURCE)
+
+    sent_log: list[tuple[str, str]] = []
+    orig_send = whatsapp.send
+
+    def spy_send(to: str, text: str, media_url: str | None = None, bus: Any = None) -> dict[str, Any]:
+        sent_log.append((to, text))
+        return orig_send(to, text, media_url=media_url, bus=bus)
+
+    monkeypatch.setattr(whatsapp, "send", spy_send)
+
+    seen_order: list[str] = []
+
+    def tracking_rb(spec: ShopSpec, **kw: Any) -> Any:
+        seen_order.append("readback_called")
+        q = ReadbackQuestion(id="q1", question="Can I book Haircut (Gents) on Saturday at 6:00 pm, and what is the total price?")
+        ans = ReadbackAnswer(question_id="q1", available=True, total_price_inr=300, reason="Rs 300")
+        return readback.compare_readback_answers([q], [ans], [ans])
+
+    hub_app = create_hub_app(
+        runtime_url="http://127.0.0.1:8801",
+        runtime_token="u4-s4-tok",
+        staging_fn=lambda _s, _r: StagingReport(
+            provider="local",
+            checks=[CheckResult(name="exact_service_quotes", passed=True, detail="ok")],
+            failures=[],
+        ),
+        readback_fn=tracking_rb,
+    )
+    client = TestClient(hub_app)
+
+    # 1. Simulator path: typed rules saved BEFORE photo -> "I have your rules: ..." (NOT "Any rules? ... reply 0 for none")
+    long_rules = "Shaam 6 baje ke baad har service pe 50 rupaye extra lagega. Sunday band rehta hai. Last booking raat 8:30 baje tak lenge bhai."
+    client.post("/api/mirror/send", data={"owner_id": "sim-owner", "text": long_rules})
+    client.post("/api/mirror/send", data={"owner_id": "sim-owner", "text": ""}, files={"file": ("c.png", b"png", "image/png")})
+    r_approve = client.post("/api/mirror/send", data={"owner_id": "sim-owner", "text": "1"})
+    reply_txt = r_approve.json()["replies"][0]
+    assert reply_txt.startswith("I have your rules: ")
+    assert "Reply 1 to keep them, or send more." in reply_txt
+    assert "Any rules?" not in reply_txt
+    assert len(long_rules[:120]) == 120
+    assert long_rules[:120] in reply_txt
+
+    # Reply "1" to keep them -> triggers read-back, sends waiting message BEFORE readback runs
+    sent_log.clear()
+    r_keep = client.post("/api/mirror/send", data={"owner_id": "sim-owner", "text": "1"})
+    assert r_keep.json()["state"] == "live"
+    assert seen_order == ["readback_called"]
+    assert (
+        "sim-owner",
+        "Checking your prices and rules against the card and your voice note. This can take a minute.",
+    ) in sent_log
+    # Notice appears in mirror_log BEFORE "You're live"
+    out_msgs = [m["text"] for m in hub_app.state.bus.snapshot()["mirror_log"] if m["owner_id"] == "sim-owner" and m["direction"] == "out"]
+    notice_idx = next(i for i, t in enumerate(out_msgs) if "Checking your prices and rules" in t)
+    live_idx = next(i for i, t in enumerate(out_msgs) if "You're live" in t)
+    assert notice_idx < live_idx
+    # "1" was NOT appended to rules
+    assert "\n1" not in (hub_app.state.engine.get_session("sim-owner").owner_rules_text)
+
+    # 2. Twilio path also sends the pre-readback notice via whatsapp.send
+    sent_log.clear()
+    client.post("/twilio/whatsapp", data={"From": "whatsapp:+919876543210", "Body": "Sunday closed", "NumMedia": "0"})
+    client.post("/api/mirror/send", data={"owner_id": "whatsapp:+919876543210", "text": ""}, files={"file": ("c.png", b"png", "image/png")})
+    r_tw_app = client.post("/twilio/whatsapp", data={"From": "whatsapp:+919876543210", "Body": "1", "NumMedia": "0"})
+    assert r_tw_app.status_code == 200
+    r_tw_keep = client.post("/twilio/whatsapp", data={"From": "whatsapp:+919876543210", "Body": "1", "NumMedia": "0"})
+    assert r_tw_keep.status_code == 200
+    assert any(
+        to == "whatsapp:+919876543210"
+        and text == "Checking your prices and rules against the card and your voice note. This can take a minute."
+        for to, text in sent_log
+    )

@@ -640,6 +640,11 @@ class ConversationEngine:
     ) -> dict[str, Any]:
         """Run read-back (catching outages for RETRY) and either ask disagreements or promote live."""
         assert sess.spec is not None
+        if self._readback_fn is not None or get_settings().readback_enabled:
+            self._reply(
+                owner_id,
+                "Checking your prices and rules against the card and your voice note. This can take a minute.",
+            )
         try:
             rb = self._run_readback_if_configured(sess, touched_ids=touched_ids)
         except Exception as exc:
@@ -1217,12 +1222,22 @@ class ConversationEngine:
             if clean_text.lower() in ("1", "ok", "yes", "approve"):
                 sess.state = "awaiting_rules"
                 self.bus.update_pipeline("owner_check", {"status": "approved", "spec_version": sess.spec.spec_version})
-                replies.append(
-                    self._reply(
-                        owner_id,
-                        "Any rules? e.g. closed Tuesday, after 7pm ₹50 extra, chairs: 2. Or reply 0 for none.",
+                saved_rules = (sess.raw_owner_text or sess.voice_transcript or "").strip()
+                if saved_rules:
+                    preview = (sess.owner_rules_text or saved_rules).strip().replace("\n", "; ")[:120]
+                    replies.append(
+                        self._reply(
+                            owner_id,
+                            f"I have your rules: {preview}. Reply 1 to keep them, or send more.",
+                        )
                     )
-                )
+                else:
+                    replies.append(
+                        self._reply(
+                            owner_id,
+                            "Any rules? e.g. closed Tuesday, after 7pm ₹50 extra, chairs: 2. Or reply 0 for none.",
+                        )
+                    )
             elif re.search(r"\d+\s*=\s*\d+", clean_text):
                 sess.spec = extract.apply_corrections(sess.spec, clean_text)
                 self.bus.update_pipeline("extract", {"status": "corrected", "spec_version": sess.spec.spec_version})
@@ -1238,7 +1253,13 @@ class ConversationEngine:
             sess.retry_readback_pending = False
             sess.retry_staging_pending = False
             if audio_bytes is None:
-                typed_rule = "" if clean_text.lower() in ("0", "none", "no") else clean_text
+                has_saved_rules = bool((sess.raw_owner_text or sess.voice_transcript or "").strip())
+                if clean_text.lower() in ("0", "none", "no") or (
+                    has_saved_rules and clean_text.lower() in ("1", "ok", "yes", "keep")
+                ):
+                    typed_rule = ""
+                else:
+                    typed_rule = clean_text
                 if typed_rule:
                     sess.raw_owner_text = _merge_text_lines(sess.raw_owner_text, typed_rule)
                     sess.owner_rules_text = _merge_text_lines(sess.owner_rules_text, typed_rule)
