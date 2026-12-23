@@ -69,10 +69,10 @@
     <rect x="16" y="16" width="60" height="20" rx="5" fill="#FB923C"/>
     <text x="46" y="30" text-anchor="middle" font-family="ui-monospace, Menlo, monospace" font-size="10.5" font-weight="800" fill="#261711">STEP 2</text>
     <text x="16" y="64" font-family="-apple-system, 'Segoe UI', Arial, sans-serif" font-size="18" font-weight="700" fill="#FFF7E6">Read-Back Gate</text>
-    <text x="16" y="92" font-family="ui-monospace, Menlo, monospace" font-size="11.5" fill="#FED7AA">• AI #1: raw photo</text>
-    <text x="16" y="114" font-family="ui-monospace, Menlo, monospace" font-size="11.5" fill="#FED7AA">• AI #2: published data</text>
+    <text x="16" y="92" font-family="ui-monospace, Menlo, monospace" font-size="11.5" fill="#FED7AA">• AI: photo + words</text>
+    <text x="16" y="114" font-family="ui-monospace, Menlo, monospace" font-size="11.5" fill="#FED7AA">• Code: /mcp quote</text>
     <text x="16" y="136" font-family="ui-monospace, Menlo, monospace" font-size="11.5" fill="#FDBA74">• Diffs → owner Qs</text>
-    <text x="16" y="158" font-family="ui-monospace, Menlo, monospace" font-size="10.5" fill="#FCA5A5">  8–10 tricky prompts</text>
+    <text x="16" y="158" font-family="ui-monospace, Menlo, monospace" font-size="10.5" fill="#FCA5A5">  8–10 booking slots</text>
     </g>
   </g>
 
