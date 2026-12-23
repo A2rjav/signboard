@@ -1740,7 +1740,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
 
   <div class="demo-banner" role="note">
     <div class="container demo-banner-inner">
-      <span>Fictional shop (<b>SHREE UNISEX SALON</b>) built with Signboard for the Agent Stack 48 hackathon. Not a real business; bookings are demonstration holds.</span>
+      <span>Fictional demo shop (<b>SHREE UNISEX SALON</b>) built with Signboard 2.0 for UNTHOUGHT 2026. Not a real business; bookings are demonstration holds.</span>
       <span id="rate-limit-note" class="muted-note">AI caller: 1 run at a time, max 20/hr</span>
     </div>
   </div>
@@ -1752,7 +1752,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
           <span class="hero-line hero-line-1">AI agents book,</span>
           <span class="hero-line hero-line-2">not ring.</span>
         </h1>
-        <p class="hero-sub">One WhatsApp price-list photo becomes a verified MCP endpoint, staged by Sandcovery, hosted on BoxLite, and listed on Wellknown.</p>
+        <p class="hero-sub">One photo and a voice note become prices and rules that AI can trust: checked before going live, approved by the owner, and dated.</p>
       </div>
 
       <div id="hero-board" class="hero-board">
@@ -1802,8 +1802,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                   <svg class="pipe-tick" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
                 </span>
                 <div>
-                  <div class="pipe-label">Sandcovery staging</div>
-                  <div class="pipe-sponsor" data-src="sandcovery">Sandcovery</div>
+                  <div class="pipe-label">Sandbox checks</div>
                 </div>
               </div>
               <div class="pipe-step" data-stage="boxlite" data-state="pending">
@@ -1812,8 +1811,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                   <svg class="pipe-tick" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
                 </span>
                 <div>
-                  <div class="pipe-label">BoxLite deploy</div>
-                  <div class="pipe-sponsor" data-src="boxlite">BoxLite</div>
+                  <div class="pipe-label">Publish</div>
                 </div>
               </div>
               <div class="pipe-step" data-stage="wellknown" data-state="pending">
@@ -1822,8 +1820,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                   <svg class="pipe-tick" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>
                 </span>
                 <div>
-                  <div class="pipe-label">Wellknown</div>
-                  <div class="pipe-sponsor" data-src="wellknown">Wellknown</div>
+                  <div class="pipe-label">Agent card</div>
                 </div>
               </div>
             </div>
@@ -1832,7 +1829,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
           <div class="mini-shop-card">
             <div class="mini-shop-head">
               <div class="mini-shop-name" id="hero-shop-name">SHREE UNISEX SALON</div>
-              <a id="badge-wellknown" href="https://wellknown.network/agents/shree-unisex-salon" target="_blank" rel="noopener" class="mini-wk-flag">listed</a>
+              <a id="badge-wellknown" href="https://wellknown.network/agents/shree-unisex-salon" target="_blank" rel="noopener" class="mini-wk-flag" hidden>listed</a>
             </div>
             <div class="mini-mcp-box">
               <div class="mini-mcp-label">MCP endpoint</div>
@@ -1843,8 +1840,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
               <button type="button" class="btn-copy" onclick="copyText(document.getElementById('hero-mcp-url').textContent, 'MCP endpoint')">Copy MCP</button>
             </div>
             <div class="mini-proof-row">
-              <a id="badge-sandcovery" href="#sandcovery-report">Sandcovery staging</a>
-              <a id="badge-boxlite" href="#boxlite-proof">Live on BoxLite</a>
+              <a id="badge-sandcovery" href="#sandcovery-report">Sandbox checks</a>
+              <a id="badge-boxlite" href="#boxlite-proof">Live runtime</a>
             </div>
           </div>
         </div>
@@ -1943,12 +1940,12 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       </div>
     </section>
 
-    <section class="bottom-section" aria-label="Sandcovery staging report and live bookings">
+    <section class="bottom-section" aria-label="Sandbox checks report and live bookings">
       <div class="bottom-grid">
         <div class="sandcovery-col" id="panel-pipeline">
           <div class="sandcovery-panel">
             <div class="section-head">
-              <h2>Sandcovery staging report</h2>
+              <h2>Sandbox checks report</h2>
               <span class="score-pill" id="pipeline-score-badge">Contract suite</span>
             </div>
             <div id="pipeline-body">
@@ -2419,7 +2416,8 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         const checks = stg.checks || [];
         const passed = checks.filter(c => c.passed).length;
         const total = checks.length || 7;
-        badgeSandcovery.textContent = `Sandcovery staging ${passed}/${total}`;
+        const stgLabel = String(stg.provider).toLowerCase().includes('sandcovery') ? 'Sandcovery staging' : 'Sandbox checks';
+        badgeSandcovery.textContent = `${stgLabel} ${passed}/${total}`;
       }
       const promoted = stages.promoted || {};
       const bx = stages.boxlite || {};
@@ -2441,13 +2439,16 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         badgeBoxlite.href = liveUrl;
         badgeBoxlite.target = '_blank';
         badgeBoxlite.rel = 'noopener';
-        badgeBoxlite.textContent = 'Live on BoxLite';
+        badgeBoxlite.textContent = (bx.box_id || bx.public_url) ? 'Live on BoxLite' : 'Live runtime';
       }
       const wk = stages.wellknown || {};
       if (wk.handle || wk.agent_id) {
         const handle = wk.handle || slug;
         badgeWellknown.href = `https://wellknown.network/agents/${handle}`;
         badgeWellknown.textContent = wk.claimVerified ? 'listed' : (wk.status || 'submitted');
+        badgeWellknown.hidden = false;
+      } else {
+        badgeWellknown.hidden = true;
       }
 
       if (promoted.live_url) {
@@ -2578,7 +2579,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
       fd.append('text', val);
       const r = await fetch('/api/mirror/send', { method: 'POST', body: fd });
       if (r.ok) {
-        showToast(`Sent reply "${val}" to WhatsApp Mirror`);
+        showToast(`Sent reply "${val}" to WhatsApp simulator`);
       } else {
         showToast('Failed to send reply', true);
       }
@@ -2595,7 +2596,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
           const err = await r.json().catch(() => ({}));
           throw new Error(err.detail || 'Failed to send demo photo');
         }
-        setTryStatus('Demo photo read. Reply 1 in the Phone Mirror to approve.', 'pending');
+        setTryStatus('Demo photo read. Reply 1 in the WhatsApp simulator to approve.', 'pending');
         showToast('Demo price-list photo sent');
         await refreshState();
       } catch (e) {
@@ -2617,7 +2618,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
         '<div class="skeleton" style="width:72%;margin:6px 0"></div>' +
         '<div class="skeleton" style="width:88%;margin:6px 0"></div>' +
         '<div class="skeleton" style="width:64%;margin:6px 0"></div>';
-      setTryStatus('AI caller agent running — watching Wellknown discovery & MCP tool calls...', 'running');
+      setTryStatus('AI caller agent running — watching discovery & MCP tool calls...', 'running');
       try {
         const resp = await fetch('/api/demo/ask-caller', {
           method: 'POST',
@@ -2660,7 +2661,7 @@ DASHBOARD_HTML = """<!DOCTYPE html>
                 scrollStreamIfPinned();
               }
               if (evt.type === 'booking_pending') {
-                setTryStatus('Pending booking arrived. Tap 1 in the Phone Mirror to confirm.', 'pending');
+                setTryStatus('Pending booking arrived. Tap 1 in the WhatsApp simulator to confirm.', 'pending');
               } else if (evt.type === 'booking_decided') {
                 setTryStatus(`Booking ${evt.status}.`, 'ready');
               }
