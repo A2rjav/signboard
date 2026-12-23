@@ -421,3 +421,75 @@ def test_u5_item3_checking_notice_sent_before_model_call_and_staging(
     ]
 
 
+def test_u5_item4_saved_rules_prompt_owner_words_only_and_word_boundary_160(
+    tmp_path: Path,
+    sample_spec: ShopSpec,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("SIGNBOARD_DATA_DIR", str(tmp_path))
+    monkeypatch.setenv("SIGNBOARD_SHOPS_DIR", str(tmp_path / "shops"))
+    monkeypatch.setenv("RUNTIME_TOKEN", "u5-item4-tok")
+
+    card_with_rules = sample_spec.model_copy(
+        update={
+            "owner_rules_text": "Walk-in welcome; card-derived promotional terms should never appear here",
+        }
+    )
+    monkeypatch.setattr(extract, "extract_shop_spec", lambda _img: card_with_rules)
+
+    long_voice = (
+        "Shaam 6 baje ke baad har service pe 50 rupaye extra lagega, "
+        "Tuesday ko poori dukan band rehti hai aur last booking raat 8:30 baje tak "
+        "acceptance hoti hai bhaiya ji zaroor yaad rakhna"
+    )
+    assert len(long_voice) > 160
+    monkeypatch.setattr(
+        extract,
+        "extract_voice_rules",
+        lambda *a, **kw: extract.VoiceNoteRules(
+            transcript=long_voice,
+            rules_text="After 6pm Rs 50 extra; Tuesday closed; last booking 8:30pm",
+        ),
+    )
+
+    hub_app = create_hub_app(
+        runtime_url="http://127.0.0.1:8801",
+        runtime_token="u5-item4-tok",
+        staging_fn=lambda _s, _r: StagingReport(
+            provider="local",
+            checks=[CheckResult(name="exact_service_quotes", passed=True, detail="ok")],
+            failures=[],
+        ),
+    )
+    client = TestClient(hub_app)
+
+    # Voice note first, then card photo with card-derived owner_rules_text, then approve reading ("1")
+    client.post(
+        "/api/mirror/send",
+        data={"owner_id": "own-words", "text": ""},
+        files={"file": ("vn.ogg", b"OggS\x00\x02", "audio/ogg")},
+    )
+    client.post(
+        "/api/mirror/send",
+        data={"owner_id": "own-words", "text": ""},
+        files={"file": ("c.png", b"png", "image/png")},
+    )
+    r_app = client.post("/api/mirror/send", data={"owner_id": "own-words", "text": "1"})
+    reply = r_app.json()["replies"][0]
+    assert reply.startswith("I have your rules: ")
+    assert "Walk-in" not in reply
+    assert "card-derived" not in reply
+
+    prefix = "I have your rules: "
+    suffix = " Reply 1 to keep them, or send more."
+    assert reply.endswith(suffix)
+    preview = reply[len(prefix) : -len(suffix)]
+    assert len(preview) <= 160
+    assert preview.endswith("...")
+    # Word-boundary cut: prefix before "..." matches a whole-word prefix of long_voice
+    body = preview[:-3]
+    assert long_voice.startswith(body)
+    assert long_voice[len(body)].isspace()
+
+
+

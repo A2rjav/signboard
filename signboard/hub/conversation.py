@@ -200,6 +200,19 @@ def _merge_text_lines(existing: str, addition: str) -> str:
     return f"{cur}\n{add}"
 
 
+def _truncate_words(text: str, limit: int = 160) -> str:
+    """Trim text to at most `limit` chars, cutting at a word boundary with '...' when longer."""
+    clean = re.sub(r"\s*\n+\s*", "; ", (text or "").strip())
+    if len(clean) <= limit:
+        return clean
+    head = clean[: max(1, limit - 3)]
+    if limit - 3 < len(clean) and not clean[limit - 3].isspace():
+        last_ws = head.rfind(" ")
+        if last_ws > 0:
+            head = head[:last_ws]
+    return head.rstrip(" ,;.") + "..."
+
+
 def _parse_owner_price_answer(text: str) -> int | None:
     """Parse an INR amount from an owner's direct answer to a price question (never from free-text rules)."""
     m = re.fullmatch(
@@ -1411,13 +1424,14 @@ class ConversationEngine:
             if clean_text.lower() in ("1", "ok", "yes", "approve"):
                 sess.state = "awaiting_rules"
                 self.bus.update_pipeline("owner_check", {"status": "approved", "spec_version": sess.spec.spec_version})
-                saved_rules = (sess.raw_owner_text or sess.voice_transcript or "").strip()
+                saved_rules = _merge_text_lines(sess.voice_transcript, sess.raw_owner_text).strip()
                 if saved_rules:
-                    preview = (sess.owner_rules_text or saved_rules).strip().replace("\n", "; ")[:120]
+                    preview = _truncate_words(saved_rules, 160)
+                    sep = "" if preview.endswith("...") else "."
                     replies.append(
                         self._reply(
                             owner_id,
-                            f"I have your rules: {preview}. Reply 1 to keep them, or send more.",
+                            f"I have your rules: {preview}{sep} Reply 1 to keep them, or send more.",
                         )
                     )
                 else:
